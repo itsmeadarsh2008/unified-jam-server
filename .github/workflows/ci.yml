@@ -6,17 +6,19 @@ on:
   pull_request:
 
 jobs:
-  go:
-    name: Go
+  rust:
+    name: Rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+          components: rustfmt, clippy
 
-      - run: go build ./...
-      - run: go vet ./...
-      - run: go test ./...
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --all-targets --locked
+      - run: cargo build --release --locked
