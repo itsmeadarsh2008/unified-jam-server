@@ -8,9 +8,9 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/KabirSinghBhatia/BitChord/backend/clock"
-	"github.com/KabirSinghBhatia/BitChord/backend/codes"
-	"github.com/KabirSinghBhatia/BitChord/backend/config"
+	"github.com/itsmeadarsh2008/unified-jam-server/clock"
+	"github.com/itsmeadarsh2008/unified-jam-server/codes"
+	"github.com/itsmeadarsh2008/unified-jam-server/config"
 )
 
 // PartyError represents an error with an HTTP status code and wire error code.

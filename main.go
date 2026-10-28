@@ -18,13 +18,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/KabirSinghBhatia/BitChord/backend/clock"
-	"github.com/KabirSinghBhatia/BitChord/backend/codes"
-	"github.com/KabirSinghBhatia/BitChord/backend/config"
-	"github.com/KabirSinghBhatia/BitChord/backend/hub"
-	"github.com/KabirSinghBhatia/BitChord/backend/party"
-	"github.com/KabirSinghBhatia/BitChord/backend/presence"
-	"github.com/KabirSinghBhatia/BitChord/backend/protocol"
+	"github.com/itsmeadarsh2008/unified-jam-server/clock"
+	"github.com/itsmeadarsh2008/unified-jam-server/codes"
+	"github.com/itsmeadarsh2008/unified-jam-server/config"
+	"github.com/itsmeadarsh2008/unified-jam-server/hub"
+	"github.com/itsmeadarsh2008/unified-jam-server/party"
+	"github.com/itsmeadarsh2008/unified-jam-server/presence"
+	"github.com/itsmeadarsh2008/unified-jam-server/protocol"
 )
 
 var (

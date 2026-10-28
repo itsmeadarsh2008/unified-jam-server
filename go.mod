@@ -1,4 +1,4 @@
-module github.com/KabirSinghBhatia/BitChord/backend
+module github.com/itsmeadarsh2008/unified-jam-server
 
 go 1.27.0
 

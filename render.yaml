@@ -1,8 +1,7 @@
-# Render blueprint for BitChord Listen Together (Go backend)
+# Render blueprint for the Unified Jam Server (Go backend)
 #
 # Deploy this service manually on Render Dashboard (Recommended):
 # - New -> Web Service, connect repo
-# - Root Directory: backend
 # - Runtime: Go
 # - Build Command: go build -o server .
 # - Start Command: ./server
@@ -13,11 +12,10 @@
 
 services:
   - type: web
-    name: bitchord-listen-together
+    name: unified-jam-server
     runtime: go
     plan: free
     region: singapore
-    rootDir: backend
     buildCommand: go build -o server .
     startCommand: ./server
     healthCheckPath: /healthz
@@ -42,4 +40,8 @@ services:
       # proxy in front of Render may not carry X-Forwarded-Proto through;
       # invite deep links then use it verbatim.
       - key: JAM_PUBLIC_ORIGIN
+        sync: false
+      # Browser origins allowed to open a WebSocket (the web player). Native
+      # clients send no Origin and need no entry here.
+      - key: JAM_ALLOWED_ORIGINS
         sync: false
