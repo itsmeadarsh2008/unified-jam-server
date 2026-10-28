@@ -4,16 +4,57 @@ The party server behind BitChord's **Listen together**: create a six-character
 code, share it, and up to five signed-in devices listen to the same thing at the
 same time. Anyone in the party can control the music.
 
-Go + a WebSocket per device, no database, deployed as a single web service.
+Rust + a WebSocket per device, no database, deployed as a single process.
 Extracted from [BitChord](https://github.com/kushagrasinghx/BitChord)'s
 `backend/` so it can be built and deployed independently.
 
 ```bash
-go run .
-go test -v ./...
+cargo run --release
+cargo test --all-targets
+cargo clippy --all-targets --locked -- -D warnings
 ```
 
 ---
+
+## Why Rust, and where the latency goes
+
+The protocol is small; the latency budget is dominated by how the server handles
+a frame after it arrives, not by JSON size. The server is built around four
+rules:
+
+1. **The party lock never covers a socket write.** Party state is guarded by a
+   short-lived `parking_lot::Mutex`. A mutation takes the lock, updates state,
+   serializes the resulting frames into `Bytes`, and releases the lock. Writing
+   to one slow phone therefore cannot stall a control that is being fanned out
+   to everyone else.
+2. **Every broadcast is serialized once.** A `state`, `queue`, `members` or
+   `activity` frame is encoded one time and shared by reference count with every
+   socket in the room. The cost per extra listener is a `Bytes` clone and a
+   write, not another round of JSON encoding.
+3. **One task owns each socket.** The read half and write half are driven by the
+   same `select!`, so no connection needs a write mutex and no task can write
+   interleaved frames. Directed frames (welcome, pong, errors, bye) travel on a
+   small bounded channel and are polled *first* (`biased;`), so a kick's bye is
+   never overtaken by the broadcasts that follow it.
+4. **Slow clients are isolated, not buffered forever.** Fan-out uses a bounded
+   `broadcast` ring. A client that falls behind gets a fresh
+   `state`/`queue`/`members` snapshot instead of silently missing a control; a
+   write that blocks for five seconds drops that socket rather than pinning a
+   task or growing memory.
+
+The kernel side matters just as much:
+
+- `TCP_NODELAY` and, on Linux, `TCP_QUICKACK` are applied to every accepted
+  connection before the WebSocket handshake (`ListenerExt::tap_io`), removing
+  Nagle and delayed-ACK stalls from the first exchange.
+- The clock is read once and advanced monotonically (`src/clock.rs`), so an
+  NTP step cannot rewrite an anchor under a room full of phones.
+- Heartbeat and presence sweeps use `MissedTickBehavior::Skip`: a delayed tick
+  never causes a burst of catch-up work.
+
+Measured end to end, the remaining latency is the network path and the client's
+own audio pipeline. The server does not add a queueing or re-serialization hop
+per listener.
 
 ## How devices stay in time
 
@@ -52,13 +93,13 @@ trick, and four things protect it:
    the round trip, and keeping the sample with the *smallest* round trip is what
    makes this accurate over mobile data. Same idea as NTP. `GET /api/time` gives
    a client a first estimate before it has a socket.
-2. **The server clock never jumps.** `clock/clock.go` reads the wall clock once
+2. **The server clock never jumps.** `src/clock.rs` reads the wall clock once
    and advances it monotonically after that, so an NTP step on the host cannot
    rewrite the anchor under a room full of phones at once.
 3. **Resuming is scheduled slightly ahead.** Play and seek anchor
    `JAM_PLAY_LEAD_MS` (default 350 ms) into the future, so every device aims at
    one common instant and has time to buffer, instead of each starting whenever
-   its own packet landed. Before that instant, `PositionAt` holds at the
+   its own packet landed. Before that instant, `position_at` holds at the
    position rather than running backwards.
 4. **The truth is re-stated on a timer.** Every `JAM_STATE_HEARTBEAT_MS`
    (default 5 s) each party is told again where it is, unprompted. Lost frames,
@@ -82,9 +123,9 @@ the **token** minted on join — unguessable, returned exactly once, and require
 on every call afterwards. So a member can lie about who they are; they cannot
 act as a member they are not, or join a party whose code they were not given.
 
-If that trade ever stops being acceptable, the place to change it is
-`Party.Join`: have the client send a short-lived proof from the account layer and
-verify it there. Nothing above that function would need to move.
+If that trade ever stops being acceptable, the place to change it is `Join` in
+`src/party.rs`: have the client send a short-lived proof from the account layer
+and verify it there. Nothing above that function would need to move.
 
 ## Capacity and lifecycle
 
@@ -120,6 +161,7 @@ matching Kotlin's naming keeps `@SerialName` off every field.
 | `POST /api/parties/{code}/join` | Same body. `404` unknown code, `409` full, `422` no identity. The code is normalised first, so lower case, spaces, and `O`/`I`/`L` typed for `0`/`1` all work. |
 | `GET /api/parties/{code}` | Full snapshot. Needs `Authorization: Bearer <token>`. |
 | `POST /api/parties/{code}/leave` | Give up the slot. Needs the bearer token. |
+| `GET /api/parties/{code}/preview` | Public, token-free summary for the invite page: host name, member count, capacity, members without tokens. |
 
 ### WebSocket — `/ws/parties/{code}`
 
@@ -150,6 +192,7 @@ Client → server:
 {"type": "control", "action": "queueMove",   "fromIndex": 2, "toIndex": 5, "videoId": "…"}
 {"type": "control", "action": "next"}
 {"type": "control", "action": "previous"}
+{"type": "control", "action": "setAutoplay",  "enabled": true}
 {"type": "control", "action": "setHostOnlyControl", "enabled": true}   // host only
 ```
 
@@ -188,7 +231,8 @@ Server → client:
 {"type": "pong",    "clientMs": …, "serverMs": …}
 {"type": "state",   "playback": {…}, "serverMs": …}
 {"type": "queue",   "queue": {"seq": 3, "index": 1, "items": [{…}]}, "serverMs": …}
-{"type": "members", "members": [{…}], "maxMembers": 5, "serverMs": …}
+{"type": "members", "members": [{…}], "maxMembers": 5, "hostOnlyControl": false, "serverMs": …}
+{"type": "activity", "action": "queueAdd", "by": "…", "detail": "…", "atMs": …}
 {"type": "error",   "error": "rate_limited", "message": "…"}
 {"type": "bye",     "reason": "left"}
 ```
@@ -218,9 +262,9 @@ This split is the single biggest thing keeping the service cheap. The state
 frame goes to every device every few seconds forever, and the queue is the one
 field in it that is both large and almost never different — a 50-track queue on
 the heartbeat was roughly twenty times the bytes of everything else combined,
-paid continuously, on other people's mobile data. Adding a field to `ToWire`
-that grows with the queue puts all of that straight back; put it in
-`QueueToWire` instead.
+paid continuously, on other people's mobile data. Adding a field to
+`PlaybackWire` that grows with the queue puts all of that straight back; put it
+in `QueueWire` instead.
 
 ### Shared queue limits and delta moves
 
@@ -265,11 +309,13 @@ Files are in `deploy/`.
    sudo DOMAIN=jam.example.com bash deploy/setup.sh
    ```
 
-   It installs Go, builds the server into `/opt/bitchord-jam`, runs it as the
-   `bitchord-jam` systemd service on `:8000`, installs Caddy for the domain, and
-   opens 80/443 in the VM's own iptables. Oracle's Ubuntu images carry a REJECT
-   rule besides the security list, so both have to be opened. Re-run the same
-   command to deploy a new build.
+   It installs Rust, adds swap before compiling (the 1 GB VM needs it), builds
+   the binary into `target/release/`, installs it as
+   `/opt/bitchord-jam/server`, runs it as the `bitchord-jam` systemd service on
+   `:8000`, installs Caddy for the domain, and opens 80/443 in the VM's own
+   iptables. Oracle's Ubuntu images carry a REJECT rule besides the security
+   list, so both have to be opened. Re-run the same command to deploy a new
+   build.
 
 Check it with `curl https://<domain>/healthz`. Logs are in
 `journalctl -u bitchord-jam` and `journalctl -u caddy`.
@@ -281,15 +327,9 @@ the VM needs a read-only deploy key for GitHub; override the clone URL with
 
 ## Deploying to Render
 
-The blueprint is `render.yaml` at the repository root. Create the service from
-the blueprint, or by hand — which is one screen:
-
-- **New → Web Service**, connect this repo
-- **Runtime** Go
-- **Build Command** `go build -o server .`
-- **Start Command** `./server`
-- **Health check path** `/healthz`
-- **Instances** 1
+`render.yaml` is a Docker service built from `Dockerfile`, one instance,
+health check `/healthz`. Point Render at the blueprint (or create the service
+by hand and select **Docker**).
 
 Then point the app at `https://<service>.onrender.com`, by adding this to
 `local.properties` at the root of the BitChord checkout:
@@ -310,7 +350,7 @@ Two things about Render specifically:
 - **Keep it to one instance.** A party lives in the memory of the instance
   holding its WebSockets, so a second instance is a second, disjoint set of
   parties, and a join lands in whichever one the load balancer picked. Outgrowing
-  that is a Redis pub/sub swap behind `PartyStore` — nothing above it moves.
+  that is a Redis pub/sub swap behind the party store — nothing above it moves.
 - **The free plan spins down after ~15 minutes idle**, which closes every
   WebSocket and drops every party, and the next request then waits ~30 s for a
   cold start. Fine for development; for real use this wants the paid instance
@@ -319,7 +359,7 @@ Two things about Render specifically:
 
 ### Environment
 
-Every one of these is optional — `config/config.go` carries the same defaults.
+Every one of these is optional — `src/config.rs` carries the defaults.
 
 | Variable | Default | |
 |---|---|---|
@@ -339,23 +379,33 @@ Every one of these is optional — `config/config.go` carries the same defaults.
 | `JAM_REQUEST_MAX_BYTES` | `16384` | Maximum REST request size. |
 | `JAM_WEBSOCKET_MAX_BYTES` | `16384` | Maximum incoming WebSocket message size. |
 | `JAM_CONNECTION_IDLE_MS` | `900000` | Close a WebSocket that sends no message for 15 minutes. |
+| `JAM_BROADCAST_CAPACITY` | `256` | Per-party fan-out ring size. Larger tolerates longer client stalls before a resync. |
 | `JAM_ALLOWED_ORIGINS` | *(none)* | Comma-separated browser Origin allowlist. Native clients send no Origin and remain supported. |
 | `JAM_TRUST_PROXY` | `false` | Read `X-Forwarded-For` for rate limiting only when a trusted proxy terminates requests. |
 | `JAM_PUBLIC_ORIGIN` | *(none)* | Public origin emitted verbatim in invite deep links, e.g. `https://party.example.com`. Set it when TLS terminates upstream and `X-Forwarded-Proto` may be rewritten or dropped along the way. |
+| `JAM_PRESENCE_INTERVAL_SEC` | `300` | Presence heartbeat interval returned to clients. |
+| `JAM_PRESENCE_GRACE_SEC` | `90` | How long an install stays counted after its last ping. |
+| `JAM_PRESENCE_MAX_ENTRIES` | `200000` | Cap on tracked installs. |
+| `JAM_PRESENCE_PINGS_PER_MINUTE` | `20` | Presence pings per IP per minute. |
+| `JAM_PRESENCE_RATE_LIMIT_MAX_IPS` | `100000` | Cap on tracked presence IPs. |
 | `PORT` | `8000` | Port the server listens on. |
+| `RUST_LOG` | `info` | Tracing filter. |
 
 ## Layout
 
 ```
-clock/clock.go        The one clock, monotonic so anchors never jump
-codes/codes.go        Six-character codes, and reading a mistyped one charitably
-config/config.go      Environment knobs
-hub/hub.go            Who holds a socket, and how a frame reaches everyone
-party/party.go        Party, Member, PlaybackState — the sync rule, in-memory state
-protocol/protocol.go  Action and frame-type names
-main.go               REST routes, the socket loop, the heartbeat ticker
-main_test.go          REST endpoints and WebSocket integration tests
-party/party_test.go   Capacity limits, queue limits, delta moves, step
+src/main.rs       Binary: config, listener tuning, graceful shutdown
+src/app.rs        Router, CORS, heartbeat and presence sweeps
+src/ws.rs         WebSocket auth and per-socket select loop
+src/wire.rs       Exact camelCase frames, serialized once to Bytes
+src/party.rs      Party, Member, PlaybackState — the sync rule
+src/hub.rs        Rooms, connection IDs, broadcast/direct/shutdown channels
+src/routes.rs     REST handlers
+src/invite.rs     Invite landing page and deep links
+src/config.rs     Environment knobs
+tests/api.rs      End-to-end REST/WebSocket tests over real TCP
+tools/jam_probe.py  Drives a real party over the wire for queue diagnostics
+deploy/           Oracle Cloud install, systemd unit, Caddyfile
 ```
 
 ## License
