@@ -16,6 +16,48 @@ cargo clippy --all-targets --locked -- -D warnings
 
 ---
 
+## Deploying
+
+The server is one stateless process; any host that can run a container works.
+Keep it to **one instance** — parties live in memory, so a second instance is a
+second, disjoint set of parties.
+
+### Docker
+
+```bash
+docker build -t unified-jam-server .
+docker run --rm -p 8000:8000 \
+  -e JAM_PUBLIC_ORIGIN=https://jam.example.com \
+  unified-jam-server
+curl http://localhost:8000/healthz
+```
+
+Put TLS in front of it (Caddy, nginx, or the platform's load balancer). If that
+proxy terminates TLS and sets `X-Forwarded-For`, also set
+`JAM_TRUST_PROXY=true`. Every setting is optional and listed under
+[Environment](#environment).
+
+### Render
+
+`render.yaml` describes a one-instance Docker service. Create a new
+**Blueprint** from this repository, or a **Web Service** with runtime
+**Docker**, and set `JAM_PUBLIC_ORIGIN`. See
+[Deploying to Render](#deploying-to-render) for the instance and cold-start
+caveats.
+
+### Oracle Cloud VM
+
+```bash
+sudo DOMAIN=jam.example.com bash deploy/setup.sh
+```
+
+That installs Rust and Caddy, builds the release binary, and runs it under
+systemd. See
+[Deploying to Oracle Cloud](#deploying-to-oracle-cloud-always-free) for the VM,
+firewall, and DNS steps.
+
+---
+
 ## Why Rust, and where the latency goes
 
 The protocol is small; the latency budget is dominated by how the server handles
