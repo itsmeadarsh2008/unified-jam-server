@@ -13,31 +13,39 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 DOMAIN="${DOMAIN:?set DOMAIN, e.g. DOMAIN=jam.bitchord.kushagrasingh.in}"
-GO_VERSION="${GO_VERSION:-1.27.0}"
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-stable}"
 BACKEND_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
-case "$(uname -m)" in
-  aarch64) GOARCH=arm64 ;;   # Ampere A1 shape
-  x86_64)  GOARCH=amd64 ;;   # E2.1.Micro shape
-  *) echo "unsupported arch $(uname -m)"; exit 1 ;;
-esac
-
 echo "== packages"
-if ! dpkg -s curl git gnupg iptables-persistent >/dev/null 2>&1; then
+if ! dpkg -s curl git gnupg iptables-persistent build-essential >/dev/null 2>&1; then
   apt-get update -y
-  apt-get install -y curl git debian-keyring debian-archive-keyring apt-transport-https gnupg iptables-persistent
+  apt-get install -y curl git debian-keyring debian-archive-keyring apt-transport-https gnupg iptables-persistent build-essential
 fi
 
-echo "== Go $GO_VERSION"
-if ! /usr/local/go/bin/go version 2>/dev/null | grep -q "go$GO_VERSION"; then
-  curl -fsSL "https://go.dev/dl/go$GO_VERSION.linux-$GOARCH.tar.gz" -o /tmp/go.tgz
-  rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
+echo "== swap"
+# Rust links against the system libc, so the build needs a linker; swap keeps a
+# compile from OOM-killing the 1 GB box before the service ever starts.
+if ! swapon --show --noheadings | grep -q .; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
+echo 'vm.swappiness = 1' > /etc/sysctl.d/91-bitchord-swap.conf
+sysctl -q -p /etc/sysctl.d/91-bitchord-swap.conf || true
+
+echo "== Rust ($RUST_TOOLCHAIN)"
+if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
+rustc --version
 
 echo "== build"
 id bitchord >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin bitchord
 install -d -o bitchord -g bitchord /opt/bitchord-jam
-(cd "$BACKEND_DIR" && /usr/local/go/bin/go build -o /opt/bitchord-jam/server .)
+# Two jobs keeps peak memory inside a 1 GB VM; the dependency graph is small.
+(cd "$BACKEND_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo build --release --locked)
+install -m 755 "$BACKEND_DIR/target/release/unified-jam-server" /opt/bitchord-jam/server
 chown bitchord:bitchord /opt/bitchord-jam/server
 
 echo "== service"
@@ -63,9 +71,9 @@ if ! cmp -s /tmp/Caddyfile /etc/caddy/Caddyfile; then
   mv /tmp/Caddyfile /etc/caddy/Caddyfile
   systemctl reload caddy || systemctl restart caddy
 fi
-# Hard memory cap so a runaway Caddy is killed and restarted alone rather than the
-# whole 1 GB VM thrashing swap. No soft GOMEMLIMIT: a limit below the working set
-# made the Go GC run flat out on a CPU the hypervisor was already starving.
+# Hard memory cap so a runaway Caddy is killed and restarted alone rather than
+# the whole 1 GB VM thrashing swap. The Rust server has no GC to tune; the cap
+# only needs to leave room for it.
 install -d /etc/systemd/system/caddy.service.d
 cat > /etc/systemd/system/caddy.service.d/memory.conf <<'UNIT'
 [Service]
@@ -101,15 +109,6 @@ SYSCTL
 # Load the module at boot, or systemd-sysctl runs before it exists and the limit is lost.
 echo nf_conntrack > /etc/modules-load.d/nf_conntrack.conf
 sysctl --system >/dev/null 2>&1 || true
-
-echo "== swap"
-# 1 GB of RAM and no swap meant a connection spike could get Caddy OOM-killed.
-if ! swapon --show --noheadings | grep -q .; then
-  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
-  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-fi
-echo 'vm.swappiness = 1' > /etc/sysctl.d/91-bitchord-swap.conf
-sysctl -q -p /etc/sysctl.d/91-bitchord-swap.conf || true
 
 echo "== tcp buffers + health watchdog"
 # Smaller default TCP buffers so thousands of idle sockets cost less kernel memory.

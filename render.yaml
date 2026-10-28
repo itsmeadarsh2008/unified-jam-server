@@ -1,23 +1,16 @@
-# Render blueprint for the Unified Jam Server (Go backend)
+# Render blueprint for the BitChord Listen Together server.
 #
-# Deploy this service manually on Render Dashboard (Recommended):
-# - New -> Web Service, connect repo
-# - Runtime: Go
-# - Build Command: go build -o server .
-# - Start Command: ./server
-# - Health Check Path: /healthz
-# - Plan: Free
-# - Region: Singapore (or closest to you)
-# - Instances: 1 (Parties live in memory, so keep to 1 instance)
-
+# Parties live in process memory, so this must stay at one instance. Render
+# supplies PORT and terminates TLS; JAM_TRUST_PROXY makes the rate limiters read
+# the client from X-Forwarded-For.
 services:
   - type: web
     name: unified-jam-server
-    runtime: go
+    runtime: docker
     plan: free
     region: singapore
-    buildCommand: go build -o server .
-    startCommand: ./server
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /healthz
     numInstances: 1
     envVars:
@@ -33,12 +26,10 @@ services:
         value: "2"
       - key: JAM_CONNECTION_IDLE_MS
         value: "900000"
-      # Render terminates TLS and supplies the real client IP in X-Forwarded-For.
       - key: JAM_TRUST_PROXY
         value: "true"
-      # Set to the public https origin (e.g. https://party.example.com) when a
-      # proxy in front of Render may not carry X-Forwarded-Proto through;
-      # invite deep links then use it verbatim.
+      # Public origin emitted verbatim in invite deep links, e.g.
+      # https://party.example.com.
       - key: JAM_PUBLIC_ORIGIN
         sync: false
       # Browser origins allowed to open a WebSocket (the web player). Native
