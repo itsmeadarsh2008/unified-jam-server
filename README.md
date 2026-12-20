@@ -1,8 +1,8 @@
 # Unified Jam Server
 
-The party server behind BitChord's **Listen together**: create a six-character
-code, share it, and up to five signed-in devices listen to the same thing at the
-same time. Anyone in the party can control the music.
+The party server behind **Listen together** for BitChord, Mochy Music and
+Metrolist: create a six-character code, share it, and devices on any of the
+three clients listen to the same thing at the same time.
 
 Rust + a WebSocket per device, no database, deployed as a single process.
 Extracted from [BitChord](https://github.com/kushagrasinghx/BitChord)'s
@@ -13,6 +13,62 @@ cargo run --release
 cargo test --all-targets
 cargo clippy --all-targets --locked -- -D warnings
 ```
+
+---
+
+## One room, three clients
+
+The server speaks three client protocols over the same in-memory room:
+
+| Client | Protocol | Where |
+|---|---|---|
+| BitChord | JSON + REST | `/api/parties…` and `/ws/parties/{code}` |
+| Mochy Music | JSON + REST | `/l2g/health`, `/l2g/rooms`, `/l2g/rooms/{code}/ws` |
+| Metrolist | protobuf | `/ws` |
+
+A room has one canonical six-character code. Metrolist clients display and
+accept the same code with a fixed `00` suffix (eight characters); the server
+resolves both spellings to the same room, so a code from BitChord or Mochy can
+be pasted into Metrolist and the other way round.
+
+Point every client at the same origin:
+
+- **BitChord** - the Listen Together server address, e.g.
+  `https://jam.example.com` (or the `LISTEN_TOGETHER_SERVER` build default).
+- **Mochy Music** - add `https://jam.example.com` as a server; the client
+  appends `/l2g` itself.
+- **Metrolist** - the Listen Together server URL `wss://jam.example.com/ws`.
+
+Membership, playback, the queue and the host are shared: a Mochy listener
+appears in BitChord's member list, a BitChord track change reaches Metrolist,
+and so on. Protocol-specific extras stay with their clients - Mochy seats,
+stage positions, suggestions and room passwords; Metrolist volume, join
+approval and playback revisions; BitChord AutoPlay and its queue rules.
+
+Control follows the host's client. A BitChord-hosted room keeps BitChord's
+rules (guests may control unless `hostOnlyControl` is on), while a room hosted
+by Mochy or Metrolist only lets the current host change playback. Metrolist
+join requests need host approval only when a Metrolist client hosts the room;
+joining a BitChord- or Mochy-hosted room is approved automatically.
+
+### Mochy rooms
+
+Mochy creates a room over HTTP and then joins it over the socket:
+
+```bash
+curl -X POST https://jam.example.com/l2g/rooms \
+  -H 'Content-Type: application/json' \
+  -d '{"size": 4, "roomBased": true}'
+# {"code":"ABC123","socket":"wss://jam.example.com/l2g/rooms/ABC123/ws","hostKey":"…"}
+```
+
+Add `-H 'X-Room-Password: sesame'` (or `"password": "sesame"` in the body) to
+protect the room; joining then needs the same password.
+
+`GET /l2g/rooms/{code}` returns `size`, `roomBased` and the socket URL, and
+requires `X-Room-Password` when the room has one. Official Mochy rooms (the
+Discord-style sign-in on Mochy's own server) are not provided here; the
+`official` flag is always false.
 
 ---
 
@@ -190,8 +246,8 @@ and verify it there. Nothing above that function would need to move.
 
 ## API
 
-All bodies and frames are camelCase — the only client is the Android app, and
-matching Kotlin's naming keeps `@SerialName` off every field.
+BitChord bodies and frames are camelCase, matching the Kotlin client field for
+field. Mochy and Metrolist keep their own wire formats, described below.
 
 ### REST
 
@@ -284,6 +340,28 @@ is not greater than the last one they applied** — that is what makes two peopl
 hitting pause at the same moment settle instead of oscillate. A control is
 broadcast to the sender too, so the controlling device re-anchors off the same
 frame as everyone else rather than running on a state it predicted locally.
+
+### WebSocket — `/l2g/rooms/{code}/ws` (Mochy)
+
+JSON text frames. A socket begins with `hello` (`v`, `name`, optional
+`password`, `hostKey`, `memberId`, `handle`, `avatar`); `ping` is answered
+before joining. The server sends `welcome`, `members`, `host`, `settings`,
+`load`, `start`, `state`, `next`, `suggestions`, `pos`, `pong`, `error` and
+`bye`. The host drives `play`, `state`, `next`, `settings`, `transfer`, `kick`,
+`unsuggest` and `end`; everyone can pick a `seat`, move `pos`, send `ready`,
+`suggest` and `leave`. A wrong password is refused with `bad_password` and
+close code `4003`.
+
+### WebSocket — `/ws` (Metrolist)
+
+Binary protobuf envelopes (`type`, `payload`, `compressed`, `request_id`).
+The first client message is `client_capabilities`; the server answers
+`server_capabilities`. After that, `create_room`, `join_room`, `reconnect`,
+playback and queue actions, pings, buffer readiness and suggestions share the
+room with the other protocols. Server messages include `room_created`,
+`join_request`, `join_approved`, `sync_state`, `sync_playback`, `pong`,
+`host_changed`, `kicked`, `error` and the suggestion messages. Payloads may be
+gzip-compressed once both sides have advertised compression.
 
 ### The queue travels separately
 
@@ -422,6 +500,7 @@ Every one of these is optional — `src/config.rs` carries the defaults.
 | `JAM_WEBSOCKET_MAX_BYTES` | `16384` | Maximum incoming WebSocket message size. |
 | `JAM_CONNECTION_IDLE_MS` | `900000` | Close a WebSocket that sends no message for 15 minutes. |
 | `JAM_BROADCAST_CAPACITY` | `256` | Per-party fan-out ring size. Larger tolerates longer client stalls before a resync. |
+| `JAM_MOCHY_MAX_ROOM_SIZE` | `6` | Largest Mochy room size (also the maximum seat count). |
 | `JAM_ALLOWED_ORIGINS` | *(none)* | Comma-separated browser Origin allowlist. Native clients send no Origin and remain supported. |
 | `JAM_TRUST_PROXY` | `false` | Read `X-Forwarded-For` for rate limiting only when a trusted proxy terminates requests. |
 | `JAM_PUBLIC_ORIGIN` | *(none)* | Public origin emitted verbatim in invite deep links, e.g. `https://party.example.com`. Set it when TLS terminates upstream and `X-Forwarded-Proto` may be rewritten or dropped along the way. |
@@ -438,14 +517,20 @@ Every one of these is optional — `src/config.rs` carries the defaults.
 ```
 src/main.rs       Binary: config, listener tuning, graceful shutdown
 src/app.rs        Router, CORS, heartbeat and presence sweeps
-src/ws.rs         WebSocket auth and per-socket select loop
+src/ws.rs         BitChord WebSocket auth and per-socket select loop
 src/wire.rs       Exact camelCase frames, serialized once to Bytes
-src/party.rs      Party, Member, PlaybackState — the sync rule
-src/hub.rs        Rooms, connection IDs, broadcast/direct/shutdown channels
-src/routes.rs     REST handlers
+src/party.rs      Party, Member, PlaybackState — the shared room model
+src/hub.rs        Rooms, connection IDs, per-protocol broadcast/direct/shutdown channels
+src/routes.rs     BitChord REST handlers
+src/mochy.rs      Mochy `/l2g` HTTP API and JSON WebSocket adapter
+src/metrolist.rs  Metrolist protobuf WebSocket adapter
+src/pb.rs         Metrolist protobuf codec (envelopes, payloads, gzip, state hash)
+src/sync.rs       Cross-protocol publication after a mutation
 src/invite.rs     Invite landing page and deep links
 src/config.rs     Environment knobs
-tests/api.rs      End-to-end REST/WebSocket tests over real TCP
+tests/api.rs      End-to-end BitChord REST/WebSocket tests over real TCP
+tests/unified.rs  End-to-end Mochy/Metrolist/cross-protocol tests over real TCP
+tests/fixtures/l2g/  Mochy protocol fixtures (shared with the client repo)
 tools/jam_probe.py  Drives a real party over the wire for queue diagnostics
 deploy/           Oracle Cloud install, systemd unit, Caddyfile
 ```
