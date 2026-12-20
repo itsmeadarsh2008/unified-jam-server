@@ -26,8 +26,8 @@ The server speaks three client protocols over the same in-memory room:
 | Mochy Music | JSON + REST | `/l2g/health`, `/l2g/rooms`, `/l2g/rooms/{code}/ws` |
 | Metrolist | protobuf | `/ws` |
 
-A room has one canonical six-character code. Metrolist clients display and
-accept the same code with a fixed `00` suffix (eight characters); the server
+A room has one canonical six-digit code. Metrolist clients display and
+accept the same code with a fixed `00` suffix (eight digits); the server
 resolves both spellings to the same room, so a code from BitChord or Mochy can
 be pasted into Metrolist and the other way round.
 
@@ -45,10 +45,12 @@ and so on. Protocol-specific extras stay with their clients - Mochy seats,
 stage positions, suggestions and room passwords; Metrolist volume, join
 approval and playback revisions; BitChord AutoPlay and its queue rules.
 
-Control follows the host's client. A BitChord-hosted room keeps BitChord's
-rules (guests may control unless `hostOnlyControl` is on), while a room hosted
-by Mochy or Metrolist only lets the current host change playback. Metrolist
-join requests need host approval only when a Metrolist client hosts the room;
+Control follows the host's client. BitChord- and Mochy-hosted rooms let guests
+control playback unless the host turns on `hostOnlyControl`; a Metrolist-hosted
+room only lets the current host change playback (Metrolist's own client locks
+guests too). Mochy's socket keeps its native host-only playback commands, so
+the Mochy app itself still only offers them to its host. Metrolist join
+requests need host approval only when a Metrolist client hosts the room;
 joining a BitChord- or Mochy-hosted room is approved automatically.
 
 ### Mochy rooms
