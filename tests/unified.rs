@@ -632,6 +632,19 @@ async fn three_protocols_share_one_room() {
     let load = next_of_type(&mut mochy, "load").await;
     assert_eq!(load["track"]["yt"], "dQw4w9WgXcQ");
 
+    // A Mochy guest may play in a BitChord-hosted room (BitChord's policy).
+    send_json(
+        &mut mochy,
+        json!({"t": "play", "track": {"yt": "MochySong01", "title": "Moe Song"}}),
+    )
+    .await;
+    loop {
+        let frame = next_of_type(&mut bit, "state").await;
+        if frame["playback"]["track"]["videoId"] == "MochySong01" {
+            break;
+        }
+    }
+
     // The BitChord host kicks the Mochy listener; Mochy gets its own bye.
     send_json(
         &mut bit,

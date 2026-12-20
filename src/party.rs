@@ -814,6 +814,20 @@ impl PartyState {
         }
     }
 
+    /// Whether a Mochy socket may send playback commands. Mochy- and
+    /// Metrolist-hosted rooms keep Mochy's native host-only rule; a
+    /// BitChord-hosted room follows BitChord's shared control policy.
+    pub fn mochy_may_play(&self, member_id: &str) -> bool {
+        match self.host_origin() {
+            Origin::Bitchord => self.may_control(member_id),
+            Origin::Mochy | Origin::Metrolist => self
+                .members
+                .get(member_id)
+                .map(|m| m.is_host)
+                .unwrap_or(false),
+        }
+    }
+
     /// Empty/max-age limits for the shared sweeper. Protocol adapters own the
     /// expiry of their own members, so only the room TTLs are widened here.
     pub fn sweep_limits(&self, max_age: i64, empty_ttl: i64) -> (i64, i64) {

@@ -563,7 +563,7 @@ fn handle_room_message(
             }
             if state.waiting {
                 state.barrier_ready.insert(member_id.clone());
-                mochy::check_barrier(state, room, now);
+                mochy::check_barrier(state, room, &code, now);
             }
             replies.push((
                 pb::BUFFER_COMPLETE.to_string(),

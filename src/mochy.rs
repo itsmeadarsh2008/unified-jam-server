@@ -475,7 +475,7 @@ fn barrier_participant(member: &Member) -> bool {
         && member.away_since_ms.is_none()
 }
 
-pub fn check_barrier(state: &mut PartyState, room: &Room, now: i64) {
+pub fn check_barrier(state: &mut PartyState, room: &Room, code: &str, now: i64) {
     if !state.waiting {
         return;
     }
@@ -489,11 +489,11 @@ pub fn check_barrier(state: &mut PartyState, room: &Room, now: i64) {
         return;
     }
     if present.iter().all(|id| state.barrier_ready.contains(id)) {
-        start_barrier(state, room, now);
+        start_barrier(state, room, code, now);
     }
 }
 
-pub fn start_barrier(state: &mut PartyState, room: &Room, now: i64) {
+pub fn start_barrier(state: &mut PartyState, room: &Room, code: &str, now: i64) {
     state.waiting = false;
     state.barrier_since_ms = None;
     state.barrier_ready.clear();
@@ -510,6 +510,8 @@ pub fn start_barrier(state: &mut PartyState, room: &Room, now: i64) {
             "positionMs": state.playback.position_ms,
         }),
     );
+    // The other protocols move to the same timeline.
+    sync::playback_after(state, room, code, Origin::Mochy, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -572,7 +574,7 @@ fn failover_or_end(
                 room.send(&next, host_frame(&key));
             }
             publish_members(state, room);
-            check_barrier(state, room, now);
+            check_barrier(state, room, code, now);
             sync::host_changed(state, room, code, Origin::Mochy);
             None
         }
@@ -734,7 +736,7 @@ pub fn handle_message(
             return None;
         }
         "ready" => {
-            ready(state, room, &member_id, msg_long(&msg, "rev"), now);
+            ready(state, room, code, &member_id, msg_long(&msg, "rev"), now);
             return None;
         }
         "suggest" => {
@@ -754,7 +756,14 @@ pub fn handle_message(
         _ => {}
     }
 
-    if !is_host {
+    // Playback follows the room's control policy; moderation stays host-only.
+    let playback_command = matches!(kind.as_str(), "play" | "state" | "next");
+    let allowed = if playback_command {
+        state.mochy_may_play(&member_id)
+    } else {
+        is_host
+    };
+    if !allowed {
         direct.push(error_json("not_host", Some(&kind)));
         return None;
     }
@@ -1008,7 +1017,14 @@ fn move_pos(
     );
 }
 
-fn ready(state: &mut PartyState, room: &Room, member_id: &str, rev: Option<i64>, now: i64) {
+fn ready(
+    state: &mut PartyState,
+    room: &Room,
+    code: &str,
+    member_id: &str,
+    rev: Option<i64>,
+    now: i64,
+) {
     if !state.waiting {
         return;
     }
@@ -1016,7 +1032,7 @@ fn ready(state: &mut PartyState, room: &Room, member_id: &str, rev: Option<i64>,
         return;
     }
     state.barrier_ready.insert(member_id.to_string());
-    check_barrier(state, room, now);
+    check_barrier(state, room, code, now);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1265,7 +1281,7 @@ pub fn disconnected(state: &mut PartyState, room: &Room, code: &str, member_id: 
     }
     mark_empty(state, now);
     publish_members(state, room);
-    check_barrier(state, room, now);
+    check_barrier(state, room, code, now);
     sync::members_after(state, room, code, Origin::Mochy);
 }
 
@@ -1294,7 +1310,7 @@ fn leave(
     state.members.remove(member_id);
     mark_empty(state, now);
     publish_members(state, room);
-    check_barrier(state, room, now);
+    check_barrier(state, room, code, now);
     sync::member_removed_after(state, room, code, Origin::Mochy);
     Some(Close::socket(1000, "left"))
 }
@@ -1350,13 +1366,12 @@ pub fn tick_party(state: &mut PartyState, room: &Room, code: &str, now: i64) -> 
             .barrier_since_ms
             .is_some_and(|since| now - since >= BARRIER_MS)
     {
-        start_barrier(state, room, now);
-        sync::playback_after(state, room, code, Origin::Mochy, false);
+        start_barrier(state, room, code, now);
     }
 
     if changed {
         publish_members(state, room);
-        check_barrier(state, room, now);
+        check_barrier(state, room, code, now);
     }
 
     // Metrolist sessions keep a room for up to 15 minutes so they can
