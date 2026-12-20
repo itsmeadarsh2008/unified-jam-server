@@ -15,6 +15,40 @@ use crate::clock;
 use crate::codes;
 use crate::config::Config;
 
+/// Which client protocol a member speaks. The shared party model is the same
+/// for all of them; only the wire adapters differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Bitchord,
+    Mochy,
+    Metrolist,
+}
+
+impl Origin {
+    #[inline]
+    pub fn is_bitchord(self) -> bool {
+        self == Origin::Bitchord
+    }
+}
+
+/// A listener's place on a room-based stage: x left-to-right, z back-to-front
+/// (both -1..1), yaw in degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoomPos {
+    pub x: f64,
+    pub z: f64,
+    pub yaw: Option<f64>,
+}
+
+/// A queued song suggestion from a listener.
+#[derive(Debug, Clone)]
+pub struct Suggestion {
+    pub id: String,
+    pub track: Track,
+    pub by: String,
+    pub by_name: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct PartyError {
     pub status: u16,
@@ -52,6 +86,14 @@ pub struct Track {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
     pub from_autoplay: bool,
+    // Extra Mochy/Metrolist metadata. Skipped on the BitChord wire so its
+    // frames stay byte-identical.
+    #[serde(skip)]
+    pub artists: Vec<String>,
+    #[serde(skip)]
+    pub album: Option<String>,
+    #[serde(skip)]
+    pub isrc: Option<String>,
 }
 
 impl Track {
@@ -91,6 +133,7 @@ impl Track {
             thumbnail_url,
             duration_ms,
             from_autoplay,
+            ..Default::default()
         })
     }
 }
@@ -115,6 +158,7 @@ pub struct PlaybackState {
     pub is_playing: bool,
     pub position_ms: i64,
     pub anchor_ms: i64,
+    pub speed: f64,
     pub seq: i64,
     pub queue_seq: i64,
     pub updated_by: Option<String>,
@@ -134,6 +178,7 @@ impl Default for PlaybackState {
             is_playing: false,
             position_ms: 0,
             anchor_ms: now,
+            speed: 1.0,
             seq: 0,
             queue_seq: 0,
             updated_by: None,
@@ -152,7 +197,7 @@ impl PlaybackState {
         if !self.is_playing {
             return self.position_ms;
         }
-        let elapsed = (server_ms - self.anchor_ms).max(0);
+        let elapsed = ((server_ms - self.anchor_ms).max(0) as f64 * self.speed) as i64;
         let mut pos = self.position_ms + elapsed;
         if let Some(duration) = self.track.as_ref().and_then(|t| t.duration_ms) {
             if duration > 0 && pos > duration {
@@ -180,6 +225,7 @@ impl PlaybackState {
         self.position_ms = start_at;
         self.is_playing = true;
         self.anchor_ms = now + config.play_lead_ms;
+        self.speed = 1.0;
         self.touch(member_id);
     }
 
@@ -189,6 +235,7 @@ impl PlaybackState {
         self.position_ms = pause_at;
         self.is_playing = false;
         self.anchor_ms = now;
+        self.speed = 1.0;
         self.touch(member_id);
     }
 
@@ -201,6 +248,7 @@ impl PlaybackState {
         };
         self.position_ms = position_ms;
         self.anchor_ms = clock::now_ms() + lead;
+        self.speed = 1.0;
         self.touch(member_id);
     }
 
@@ -225,6 +273,7 @@ impl PlaybackState {
             0
         };
         self.anchor_ms = clock::now_ms() + lead;
+        self.speed = 1.0;
 
         if let Some(qi) = queue_index {
             let valid = qi >= 0
@@ -421,6 +470,17 @@ impl PlaybackState {
     }
 
     /// AutoPlay belongs to the party, and changing it does not bump `seq`.
+    /// Adopt a host-reported timeline: the playhead was `position_ms` at
+    /// `at_ms`, moving at `speed` while `playing`.
+    pub fn reanchor(&mut self, position_ms: i64, playing: bool, speed: f64, at_ms: i64) {
+        self.position_ms = position_ms.max(0);
+        self.is_playing = playing && self.track.is_some();
+        self.speed = speed.clamp(0.25, 4.0);
+        self.anchor_ms = at_ms;
+        self.seq += 1;
+        self.updated_at_ms = at_ms;
+    }
+
     pub fn set_autoplay(&mut self, member_id: Option<&str>, enabled: bool) {
         if self.autoplay_enabled == enabled {
             return;
@@ -500,6 +560,68 @@ pub struct Member {
     pub control_budget_at_ms: i64,
     pub frame_budget: f64,
     pub frame_budget_at_ms: i64,
+    /// Which wire protocol this member speaks.
+    pub origin: Origin,
+    /// Insertion order, stable even when two joins share a millisecond.
+    pub join_seq: u64,
+    /// Mochy social handle (`^[a-z0-9._]{2,24}$`).
+    pub handle: Option<String>,
+    /// Mochy host key while this member is host.
+    pub host_key: Option<String>,
+    /// Mochy seat index on a room-based stage.
+    pub seat: Option<usize>,
+    /// Mochy stage position.
+    pub pos: Option<RoomPos>,
+    /// When this member's last connection went away, if it did.
+    pub away_since_ms: Option<i64>,
+    /// Metrolist session token used to reconnect.
+    pub session_token: Option<String>,
+    /// Metrolist per-listener volume.
+    pub volume: Option<f32>,
+    /// Metrolist clients that are allowed to host.
+    pub can_host: bool,
+    /// A Metrolist join still waiting for host approval.
+    pub pending: bool,
+}
+
+impl Member {
+    pub fn is_away(&self) -> bool {
+        self.away_since_ms.is_some()
+    }
+}
+
+/// Everything a protocol adapter supplies when adding a member.
+#[derive(Debug, Clone)]
+pub struct MemberSpec {
+    pub user_id: String,
+    pub device_id: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub origin: Origin,
+    pub handle: Option<String>,
+    pub host_key: Option<String>,
+    pub session_token: Option<String>,
+    pub can_host: bool,
+    pub pending: bool,
+    pub is_host: bool,
+}
+
+impl MemberSpec {
+    pub fn new(origin: Origin, display_name: impl Into<String>) -> Self {
+        Self {
+            user_id: String::new(),
+            device_id: String::new(),
+            display_name: display_name.into(),
+            avatar_url: None,
+            origin,
+            handle: None,
+            host_key: None,
+            session_token: None,
+            can_host: true,
+            pending: false,
+            is_host: false,
+        }
+    }
 }
 
 pub struct PartyState {
@@ -510,11 +632,44 @@ pub struct PartyState {
     pub created_at_ms: i64,
     pub touched_at_ms: i64,
     pub empty_since_ms: Option<i64>,
+
+    // --- unified room extras (unused by BitChord-only parties) ---
+    /// Mochy stage mode: seats and positions are meaningful.
+    pub room_based: bool,
+    /// Optional room password (Mochy).
+    pub password: Option<String>,
+    /// Official Mochy room flag.
+    pub official: bool,
+    /// Mochy playback revision, also used as the Metrolist timeline revision.
+    pub play_rev: i64,
+    /// A new track is loading and waiting for listeners to get ready.
+    pub waiting: bool,
+    pub barrier_since_ms: Option<i64>,
+    pub barrier_ready: HashSet<String>,
+    /// The track Mochy guests preload while the current one plays.
+    pub next_track: Option<Track>,
+    pub suggestions: Vec<Suggestion>,
+    /// Rotated whenever the host changes on a Mochy-compatible room.
+    pub host_key: String,
+    /// Shared volume for Metrolist listeners (0..1).
+    pub volume: f32,
+    pub queue_title: Option<String>,
+    join_seq: u64,
+    /// Highest playback revision Mochy clients were told to load.
+    pub mochy_last_load: i64,
+    /// Highest playback revision Mochy clients were told to start.
+    pub mochy_last_start: i64,
+    /// Metrolist's monotonic room revision.
+    pub metrolist_revision: i64,
+    /// Last `host_sequence` accepted from a Metrolist host.
+    pub metrolist_host_sequence: i64,
+    /// Users Metrolist clients already know about, for join/leave diffs.
+    pub metrolist_known_users: HashMap<String, String>,
 }
 
 impl PartyState {
     fn new(max_members: usize) -> Self {
-        let max_members = if (2..=10).contains(&max_members) {
+        let max_members = if (1..=10).contains(&max_members) {
             max_members
         } else {
             5
@@ -528,11 +683,165 @@ impl PartyState {
             created_at_ms: now,
             touched_at_ms: now,
             empty_since_ms: Some(now),
+            room_based: false,
+            password: None,
+            official: false,
+            play_rev: 0,
+            waiting: false,
+            barrier_since_ms: None,
+            barrier_ready: HashSet::new(),
+            next_track: None,
+            suggestions: Vec::new(),
+            host_key: codes::random_hex(16).unwrap_or_default(),
+            volume: 1.0,
+            queue_title: None,
+            join_seq: 0,
+            mochy_last_load: 0,
+            mochy_last_start: 0,
+            metrolist_revision: 0,
+            metrolist_host_sequence: 0,
+            metrolist_known_users: HashMap::new(),
         }
     }
 
     pub fn touch(&mut self) {
         self.touched_at_ms = clock::now_ms();
+    }
+
+    pub fn origin_count(&self, origin: Origin) -> usize {
+        self.members.values().filter(|m| m.origin == origin).count()
+    }
+
+    /// Members that count against the room capacity. Metrolist join requests
+    /// waiting for approval do not take a slot yet.
+    pub fn occupied(&self) -> usize {
+        self.members.values().filter(|m| !m.pending).count()
+    }
+
+    pub fn host(&self) -> Option<&Member> {
+        self.members.values().find(|m| m.is_host)
+    }
+
+    pub fn host_origin(&self) -> Origin {
+        self.host().map(|m| m.origin).unwrap_or(Origin::Bitchord)
+    }
+
+    pub fn member_by_user_id(&self, user_id: &str) -> Option<&Member> {
+        self.members
+            .values()
+            .find(|m| m.member_id == user_id || m.user_id == user_id)
+    }
+
+    pub fn member_by_user_id_mut(&mut self, user_id: &str) -> Option<&mut Member> {
+        self.members
+            .values_mut()
+            .find(|m| m.member_id == user_id || m.user_id == user_id)
+    }
+
+    pub fn member_by_session(&self, token: &str) -> Option<&Member> {
+        self.members
+            .values()
+            .find(|m| m.session_token.as_deref() == Some(token))
+    }
+
+    pub fn member_by_session_mut(&mut self, token: &str) -> Option<&mut Member> {
+        self.members
+            .values_mut()
+            .find(|m| m.session_token.as_deref() == Some(token))
+    }
+
+    /// Members in the order they joined. Protocol adapters that expose a list
+    /// use this instead of HashMap order.
+    pub fn ordered_members(&self) -> Vec<&Member> {
+        let mut members: Vec<&Member> = self.members.values().collect();
+        members.sort_by_key(|m| m.join_seq);
+        members
+    }
+
+    /// Members clients may see, in the BitChord wire order. Pending join
+    /// requests are hidden until the host approves them.
+    pub fn visible_members(&self) -> Vec<&Member> {
+        let mut members: Vec<&Member> = self.members.values().filter(|m| !m.pending).collect();
+        members.sort_by(|a, b| {
+            a.joined_at_ms
+                .cmp(&b.joined_at_ms)
+                .then_with(|| a.member_id.cmp(&b.member_id))
+        });
+        members
+    }
+
+    pub fn rotate_host_key(&mut self) -> String {
+        let key = codes::random_hex(16).unwrap_or_default();
+        self.host_key = key.clone();
+        key
+    }
+
+    /// Move the host flag to `member_id`. Returns true when it changed, in
+    /// which case the Mochy host key is rotated as well.
+    pub fn set_host(&mut self, member_id: &str) -> Result<bool, PartyError> {
+        if !self.members.contains_key(member_id) {
+            return Err(PartyError::new(
+                404,
+                "not_found",
+                "That listener is no longer in this party.",
+            ));
+        }
+        let mut changed = false;
+        for (id, member) in self.members.iter_mut() {
+            let should = id == member_id;
+            if member.is_host != should {
+                member.is_host = should;
+                changed = true;
+            }
+        }
+        if changed {
+            self.rotate_host_key();
+            self.touch();
+        }
+        Ok(changed)
+    }
+
+    /// The protocol-aware control policy: BitChord-hosted rooms keep the
+    /// BitChord rule (guests control unless the host locked it), while rooms
+    /// hosted by Mochy or Metrolist clients only let the host control playback.
+    pub fn may_control(&self, member_id: &str) -> bool {
+        let Some(member) = self.members.get(member_id) else {
+            return false;
+        };
+        match self.host_origin() {
+            Origin::Bitchord => !self.host_only_control || member.is_host,
+            Origin::Mochy | Origin::Metrolist => member.is_host,
+        }
+    }
+
+    /// Empty/max-age limits for the shared sweeper. Protocol adapters own the
+    /// expiry of their own members, so only the room TTLs are widened here.
+    pub fn sweep_limits(&self, max_age: i64, empty_ttl: i64) -> (i64, i64) {
+        let mut max_age = max_age;
+        let mut empty_ttl = empty_ttl;
+        let has_mochy = self.members.values().any(|m| m.origin == Origin::Mochy);
+        if has_mochy {
+            // The Mochy tick ends empty rooms at 120s with a proper bye frame;
+            // leave it a little slack so it always runs first.
+            empty_ttl = empty_ttl.max(150_000);
+        }
+        let metro: Vec<&Member> = self
+            .members
+            .values()
+            .filter(|m| m.origin == Origin::Metrolist)
+            .collect();
+        if !metro.is_empty() {
+            // A disconnected Metrolist session may reconnect for 15 minutes.
+            let metro_ttl = if metro.iter().any(|m| !m.connected) {
+                900_000
+            } else {
+                300_000
+            };
+            empty_ttl = empty_ttl.max(metro_ttl);
+            // Metrolist has no max room age; only inactivity ends a room.
+            max_age = i64::MAX;
+        }
+        (max_age, empty_ttl)
     }
 
     /// Returns the member id, which is stable across reconnects.
@@ -554,13 +863,14 @@ impl PartyState {
             member.avatar_url = avatar_url;
             member.user_id = user_id.to_string();
             member.last_seen_ms = now;
+            member.away_since_ms = None;
             member.token = fresh_token;
             let member_id = member.member_id.clone();
             self.touch();
             return Ok(member_id);
         }
 
-        if self.members.len() >= self.max_members {
+        if self.occupied() >= self.max_members {
             return Err(PartyError::new(
                 409,
                 "party_full",
@@ -570,6 +880,7 @@ impl PartyState {
 
         let member_id = codes::random_hex(8)
             .map_err(|_| PartyError::new(500, "server_error", "Could not issue an identity."))?;
+        self.join_seq += 1;
         let member = Member {
             member_id: member_id.clone(),
             user_id: user_id.to_string(),
@@ -577,7 +888,7 @@ impl PartyState {
             display_name: display_name.to_string(),
             avatar_url,
             token: fresh_token,
-            is_host: self.members.is_empty(),
+            is_host: self.host().is_none(),
             connected: false,
             joined_at_ms: now,
             last_seen_ms: now,
@@ -585,10 +896,83 @@ impl PartyState {
             control_budget_at_ms: now,
             frame_budget: frame_rate,
             frame_budget_at_ms: now,
+            origin: Origin::Bitchord,
+            join_seq: self.join_seq,
+            handle: None,
+            host_key: None,
+            seat: None,
+            pos: None,
+            away_since_ms: None,
+            session_token: None,
+            volume: None,
+            can_host: true,
+            pending: false,
         };
         self.members.insert(member_id.clone(), member);
         self.touch();
         Ok(member_id)
+    }
+
+    /// Add a member on behalf of a protocol adapter. The caller decides
+    /// whether it is host; Mochy and Metrolist identity fields ride along.
+    pub fn add_member(
+        &mut self,
+        spec: MemberSpec,
+        control_rate: f64,
+        frame_rate: f64,
+    ) -> Result<String, PartyError> {
+        if self.occupied() >= self.max_members {
+            return Err(PartyError::new(
+                409,
+                "party_full",
+                format!("This party is full ({} devices).", self.max_members),
+            ));
+        }
+        let now = clock::now_ms();
+        let member_id = codes::random_hex(8)
+            .map_err(|_| PartyError::new(500, "server_error", "Could not issue an identity."))?;
+        let token = codes::random_hex(24)
+            .map_err(|_| PartyError::new(500, "server_error", "Could not issue a token."))?;
+        self.join_seq += 1;
+        let member = Member {
+            member_id: member_id.clone(),
+            user_id: if spec.user_id.is_empty() {
+                member_id.clone()
+            } else {
+                spec.user_id
+            },
+            device_id: spec.device_id,
+            display_name: spec.display_name,
+            avatar_url: spec.avatar_url,
+            token,
+            is_host: spec.is_host,
+            connected: true,
+            joined_at_ms: now,
+            last_seen_ms: now,
+            control_budget: control_rate,
+            control_budget_at_ms: now,
+            frame_budget: frame_rate,
+            frame_budget_at_ms: now,
+            origin: spec.origin,
+            join_seq: self.join_seq,
+            handle: spec.handle,
+            host_key: spec.host_key,
+            seat: None,
+            pos: None,
+            away_since_ms: None,
+            session_token: spec.session_token,
+            volume: None,
+            can_host: spec.can_host,
+            pending: spec.pending,
+        };
+        self.members.insert(member_id.clone(), member);
+        self.touch();
+        Ok(member_id)
+    }
+
+    pub fn next_join_seq(&mut self) -> u64 {
+        self.join_seq += 1;
+        self.join_seq
     }
 
     pub fn set_max_members(&mut self, member_id: &str, value: i64) -> Result<(), PartyError> {
@@ -648,15 +1032,6 @@ impl PartyState {
         Ok(())
     }
 
-    pub fn may_control(&self, member_id: &str) -> bool {
-        !self.host_only_control
-            || self
-                .members
-                .get(member_id)
-                .map(|m| m.is_host)
-                .unwrap_or(false)
-    }
-
     pub fn authenticate(&self, token: &str) -> Result<String, PartyError> {
         let candidate = token.as_bytes();
         for member in self.members.values() {
@@ -677,6 +1052,7 @@ impl PartyState {
             if let Some(next_id) = self
                 .members
                 .values()
+                .filter(|m| !m.pending)
                 .min_by_key(|m| (m.joined_at_ms, m.member_id.clone()))
                 .map(|m| m.member_id.clone())
             {
@@ -739,7 +1115,7 @@ impl PartyState {
     }
 
     fn refresh_emptiness(&mut self) {
-        let any_connected = self.members.values().any(|m| m.connected);
+        let any_connected = self.members.values().any(|m| m.connected && !m.pending);
         if any_connected {
             self.empty_since_ms = None;
         } else if self.empty_since_ms.is_none() {
@@ -747,10 +1123,12 @@ impl PartyState {
         }
     }
 
+    /// Members the shared sweeper may expire. Mochy and Metrolist members are
+    /// owned by their adapters, which apply their own grace periods.
     pub fn expired_members_with_grace(&self, now: i64, grace_ms: i64) -> Vec<String> {
         self.members
             .values()
-            .filter(|m| !m.connected && now - m.last_seen_ms > grace_ms)
+            .filter(|m| m.origin.is_bitchord() && !m.connected && now - m.last_seen_ms > grace_ms)
             .map(|m| m.member_id.clone())
             .collect()
     }
@@ -782,6 +1160,13 @@ impl Party {
     #[inline]
     pub fn code(&self) -> &str {
         &self.code
+    }
+
+    /// The code Metrolist clients see: the canonical six characters plus the
+    /// fixed `00` suffix, which [`PartyStore::get`] resolves back.
+    #[inline]
+    pub fn metrolist_code(&self) -> String {
+        format!("{}00", self.code)
     }
 
     #[inline]
@@ -823,7 +1208,7 @@ impl PartyStore {
     }
 
     pub fn member_count(&self) -> usize {
-        self.all().iter().map(|p| p.lock().members.len()).sum()
+        self.all().iter().map(|p| p.lock().occupied()).sum()
     }
 
     pub fn create(&self) -> Result<Arc<Party>, PartyError> {
@@ -864,8 +1249,24 @@ impl PartyStore {
         ))
     }
 
-    pub fn get(&self, code: &str) -> Option<Arc<Party>> {
+    /// Resolve a user-entered code to the canonical six-character one.
+    ///
+    /// Metrolist displays and accepts an eight-character code: the canonical
+    /// six characters plus a fixed `00` suffix. Both spellings name the same
+    /// room, so the suffix is stripped when the base is a valid code.
+    pub fn resolve(code: &str) -> String {
         let normalised = codes::normalise(code);
+        if normalised.len() == 8 && normalised.ends_with("00") {
+            let base = &normalised[..6];
+            if codes::is_valid(base) {
+                return base.to_string();
+            }
+        }
+        normalised
+    }
+
+    pub fn get(&self, code: &str) -> Option<Arc<Party>> {
+        let normalised = Self::resolve(code);
         self.parties.read().get(&normalised).cloned()
     }
 
@@ -894,7 +1295,8 @@ impl PartyStore {
                 for member_id in &gone {
                     state.remove(member_id);
                 }
-                let expired_now = state.is_expired(now, max_age_ms, empty_ttl_ms);
+                let (max_age, empty_ttl) = state.sweep_limits(max_age_ms, empty_ttl_ms);
+                let expired_now = state.is_expired(now, max_age, empty_ttl);
                 (gone, expired_now)
             };
             let (gone, expired_now) = gone;

@@ -89,6 +89,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/invite/{code}", axum::routing::get(crate::invite::handler))
         .route("/ws/parties/{code}", axum::routing::get(crate::ws::handler))
+        // Mochy Music (`/l2g`) and Metrolist (`/ws`) share the same rooms.
+        .route("/l2g/health", axum::routing::get(crate::mochy::health))
+        .route("/l2g/rooms", axum::routing::post(crate::mochy::create_room))
+        .route(
+            "/l2g/rooms/{code}",
+            axum::routing::get(crate::mochy::get_room),
+        )
+        .route(
+            "/l2g/rooms/{code}/ws",
+            axum::routing::get(crate::mochy::ws_handler),
+        )
+        .route("/ws", axum::routing::get(crate::metrolist::ws_handler))
         .with_state(state.clone());
 
     app.layer(middleware::from_fn_with_state(state, cors))
@@ -184,13 +196,37 @@ pub fn spawn_background_tasks(state: Arc<AppState>) {
         }
     });
 
+    let presence_state = state.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            state.presence.sweep(clock::now_ms());
+            presence_state.presence.sweep(clock::now_ms());
+        }
+    });
+
+    // Mochy's room timers (barrier, away grace, host failover, idle rooms).
+    let mochy_state = state.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(crate::mochy::TICK_MS));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            crate::mochy::tick_all(&mochy_state);
+        }
+    });
+
+    // Metrolist's host failover, reconnect grace and empty-room cleanup.
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            crate::metrolist::tick_all(&state);
         }
     });
 }
@@ -199,7 +235,10 @@ pub fn heartbeat_once(state: &AppState) {
     let now = clock::now_ms();
 
     for party in state.store.all() {
-        if !state.hub.online(party.code()) {
+        if !state
+            .hub
+            .watched(party.code(), crate::party::Origin::Bitchord)
+        {
             continue;
         }
         let frame = {
@@ -216,12 +255,20 @@ pub fn heartbeat_once(state: &AppState) {
         state.config.empty_party_ttl_ms,
     );
     for party in changed {
-        let party_state = party.lock();
+        let room = state.hub.room(party.code());
+        let mut party_state = party.lock();
         // Publish under the lock: this snapshot follows a sweep that removed
         // expired members, and a concurrent join must not be undone by it.
         state.hub.broadcast(
             party.code(),
             wire::members_frame_bytes(&party_state, clock::now_ms()),
+        );
+        // Other protocols show the same members; BitChord was just served.
+        crate::sync::members_after(
+            &mut party_state,
+            &room,
+            party.code(),
+            crate::party::Origin::Bitchord,
         );
     }
 

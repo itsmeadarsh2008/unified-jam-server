@@ -28,7 +28,7 @@ use tokio::time::timeout;
 use crate::app::{plain_response, AppState};
 use crate::clock;
 use crate::hub::{Frames, Room};
-use crate::party::{Party, PartyState, Track};
+use crate::party::{Origin, Party, PartyState, Track};
 use crate::protocol;
 use crate::routes::parse_bearer;
 use crate::wire;
@@ -111,11 +111,11 @@ async fn run(socket: WebSocket, state: Arc<AppState>, party: Arc<Party>, member_
     let room = state.hub.room(&code);
 
     let (direct_tx, mut direct_rx) = mpsc::channel::<Bytes>(DIRECT_CAPACITY);
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(crate::hub::Shutdown::default());
     // Subscribe before registering: any frame broadcast between registration
     // and the welcome write is buffered and still delivered after it.
     let mut fanout = room.subscribe();
-    let conn_id = room.register(member_id.clone(), direct_tx, shutdown_tx);
+    let conn_id = room.register(member_id.clone(), Origin::Bitchord, direct_tx, shutdown_tx);
 
     // Mark connected and publish the member snapshot under one hold of the
     // party lock. Publishing here, rather than after unlocking, means a
@@ -309,7 +309,7 @@ impl ControlError {
 
 struct Kick {
     target: String,
-    bye: Bytes,
+    origin: Origin,
 }
 
 async fn handle_incoming(
@@ -401,6 +401,11 @@ fn build_outgoing(
             } else {
                 let action = frame.get("action").and_then(Value::as_str).unwrap_or("");
                 let queue_before = party_state.playback.queue_seq;
+                let track_before = party_state
+                    .playback
+                    .track
+                    .as_ref()
+                    .map(|track| track.video_id.clone());
                 match apply_control(&mut party_state, &state.config, member_id, action, &frame) {
                     Ok(kick) => {
                         if let Some(kick) = kick {
@@ -408,24 +413,66 @@ fn build_outgoing(
                             // close the target's task. Both calls are
                             // non-blocking; doing it under the party lock keeps
                             // the kick ordered with the snapshot below.
-                            room.send(&kick.target, kick.bye);
-                            room.close(&kick.target);
+                            match kick.origin {
+                                Origin::Bitchord => {
+                                    room.send(
+                                        &kick.target,
+                                        wire::bye_frame_bytes(
+                                            "kicked",
+                                            Some("The host removed you from this party."),
+                                        ),
+                                    );
+                                    room.close(&kick.target);
+                                }
+                                Origin::Mochy => {
+                                    room.send(&kick.target, crate::mochy::bye_frame("kicked"));
+                                    room.close_with(&kick.target, 4003, "kicked");
+                                }
+                                Origin::Metrolist => {
+                                    room.send(
+                                        &kick.target,
+                                        crate::metrolist::envelope(
+                                            crate::pb::KICKED,
+                                            &crate::pb::kicked(
+                                                "You have been kicked from the room",
+                                            ),
+                                            0,
+                                        ),
+                                    );
+                                    room.close_with(&kick.target, 1000, "kicked");
+                                }
+                            }
+                        }
+                        // A track change made by a BitChord control opens a
+                        // fresh revision for the Mochy/Metrolist timelines.
+                        let track_after = party_state
+                            .playback
+                            .track
+                            .as_ref()
+                            .map(|track| track.video_id.clone());
+                        if track_after != track_before {
+                            party_state.play_rev += 1;
+                            party_state.waiting = false;
+                            party_state.barrier_since_ms = None;
+                            party_state.barrier_ready.clear();
                         }
                         party_state.touch();
                         let now = clock::now_ms();
                         // Publish one ordered batch. Ring insertion does not
                         // touch a socket, so it can share the party lock.
                         let mut frames: SmallVec<[Bytes; 4]> = SmallVec::new();
-                        if party_state.playback.queue_seq != queue_before {
+                        let queue_changed = party_state.playback.queue_seq != queue_before;
+                        if queue_changed {
                             frames.push(wire::queue_frame_bytes(&party_state, now));
                         }
                         frames.push(wire::state_frame_bytes(&party_state, now));
-                        if matches!(
+                        let members_changed = matches!(
                             action,
                             protocol::ACTION_KICK
                                 | protocol::ACTION_SET_MAX_MEMBERS
                                 | protocol::ACTION_SET_HOST_ONLY_CONTROL
-                        ) {
+                        );
+                        if members_changed {
                             frames.push(wire::members_frame_bytes(&party_state, now));
                         }
                         frames.push(wire::activity_frame_bytes(
@@ -436,6 +483,35 @@ fn build_outgoing(
                             now,
                         ));
                         room.broadcast_many(frames);
+
+                        // BitChord listeners were just served; translate the
+                        // change for Mochy and Metrolist listeners.
+                        crate::sync::playback_after(
+                            &mut party_state,
+                            room,
+                            party.code(),
+                            Origin::Bitchord,
+                            queue_changed,
+                        );
+                        if queue_changed {
+                            crate::sync::queue_after(
+                                &mut party_state,
+                                room,
+                                party.code(),
+                                Origin::Bitchord,
+                            );
+                        }
+                        if members_changed {
+                            crate::sync::members_after(
+                                &mut party_state,
+                                room,
+                                party.code(),
+                                Origin::Bitchord,
+                            );
+                        }
+                        if action == protocol::ACTION_SET_MAX_MEMBERS {
+                            crate::mochy::publish_settings(&party_state, room);
+                        }
                     }
                     Err(err) => out = Some(wire::error_frame_bytes(err.code, &err.message)),
                 }
@@ -739,15 +815,15 @@ fn apply_control(
                     "Choose another listener to remove.",
                 ));
             }
-            if party.remove(target).is_none() {
+            let Some(removed) = party.remove(target) else {
                 return Err(ControlError::new(
                     "not_found",
                     "That listener is no longer in this party.",
                 ));
-            }
+            };
             Ok(Some(Kick {
                 target: target.to_string(),
-                bye: wire::bye_frame_bytes("kicked", Some("The host removed you from this party.")),
+                origin: removed.origin,
             }))
         }
 

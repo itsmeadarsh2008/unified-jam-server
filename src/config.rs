@@ -33,6 +33,8 @@ pub struct Config {
     pub presence_rate_limit_max_ips: usize,
     /// Per-party fan-out ring size. Bigger tolerates longer client stalls.
     pub broadcast_capacity: usize,
+    /// Largest room a Mochy client may create or grow to.
+    pub mochy_max_room_size: usize,
 }
 
 impl Default for Config {
@@ -65,6 +67,7 @@ impl Default for Config {
             presence_pings_per_minute: 20,
             presence_rate_limit_max_ips: 100_000,
             broadcast_capacity: 256,
+            mochy_max_room_size: 6,
         }
     }
 }
@@ -101,6 +104,7 @@ impl Config {
             presence_rate_limit_max_ips: get_i64("JAM_PRESENCE_RATE_LIMIT_MAX_IPS", 100_000).max(0)
                 as usize,
             broadcast_capacity: get_i64("JAM_BROADCAST_CAPACITY", 256).clamp(8, 65_536) as usize,
+            mochy_max_room_size: get_i64("JAM_MOCHY_MAX_ROOM_SIZE", 6).clamp(1, 10) as usize,
         }
     }
 

@@ -113,12 +113,7 @@ pub struct PartyWire<'a> {
 
 impl<'a> PartyWire<'a> {
     pub fn new(state: &'a PartyState, code: &'a str, server_ms: i64) -> Self {
-        let mut members: Vec<&Member> = state.members.values().collect();
-        members.sort_by(|a, b| {
-            a.joined_at_ms
-                .cmp(&b.joined_at_ms)
-                .then_with(|| a.member_id.cmp(&b.member_id))
-        });
+        let members = state.visible_members();
         Self {
             code,
             created_at_ms: state.created_at_ms,
@@ -275,12 +270,7 @@ pub fn queue_frame_bytes(state: &PartyState, server_ms: i64) -> Bytes {
 }
 
 pub fn members_frame_bytes(state: &PartyState, server_ms: i64) -> Bytes {
-    let mut members: Vec<&Member> = state.members.values().collect();
-    members.sort_by(|a, b| {
-        a.joined_at_ms
-            .cmp(&b.joined_at_ms)
-            .then_with(|| a.member_id.cmp(&b.member_id))
-    });
+    let members = state.visible_members();
     encode_capacity(
         &MembersFrame {
             kind: protocol::FRAME_MEMBERS,

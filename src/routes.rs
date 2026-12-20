@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::app::{plain_response, AppState};
 use crate::clock;
-use crate::party::{Member, Party, PartyError, Track};
+use crate::party::{Party, PartyError, Track};
 use crate::presence::{self, Platform};
 use crate::protocol::JoinRequest;
 use crate::wire::{self, CreateResponse, MemberWire, PartyWire, Preview, PreviewMember};
@@ -67,7 +67,7 @@ async fn read_json<T: DeserializeOwned>(body: Body, max: usize) -> Result<T, Api
         .map_err(|_| ApiError::new(422, "invalid_json", "Malformed JSON body."))
 }
 
-fn client_ip(state: &AppState, headers: &HeaderMap, addr: SocketAddr) -> String {
+pub(crate) fn client_ip(state: &AppState, headers: &HeaderMap, addr: SocketAddr) -> String {
     if state.config.trust_proxy {
         if let Some(forwarded) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             let first = forwarded.split(',').next().unwrap_or("").trim();
@@ -282,12 +282,7 @@ pub async fn preview_party(
 
     let bytes = {
         let party_state = party.lock();
-        let mut members: Vec<&Member> = party_state.members.values().collect();
-        members.sort_by(|a, b| {
-            a.joined_at_ms
-                .cmp(&b.joined_at_ms)
-                .then_with(|| a.member_id.cmp(&b.member_id))
-        });
+        let members = party_state.visible_members();
         let host_name = members
             .iter()
             .find(|m| m.is_host)
