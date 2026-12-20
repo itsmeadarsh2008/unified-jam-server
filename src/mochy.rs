@@ -756,10 +756,10 @@ pub fn handle_message(
         _ => {}
     }
 
-    // Playback follows the room's control policy; moderation stays host-only.
+    // Playback is unified across protocols; moderation stays host-only.
     let playback_command = matches!(kind.as_str(), "play" | "state" | "next");
     let allowed = if playback_command {
-        state.mochy_may_play(&member_id)
+        state.may_control(&member_id)
     } else {
         is_host
     };
@@ -1964,6 +1964,11 @@ mod tests {
         state.host_key = "HOSTKEY".into();
         state.room_based = room_based;
         state.password = password;
+        // The fixtures describe Mochy's native room, where only the host
+        // drives playback. Unified JAM expresses that with the host lock, so
+        // the fixtures run locked; the unlocked default is covered by the
+        // socket tests in tests/unified.rs.
+        state.host_only_control = true;
 
         for (index, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
             let step = step.as_object().unwrap();

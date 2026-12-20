@@ -45,11 +45,11 @@ and so on. Protocol-specific extras stay with their clients - Mochy seats,
 stage positions, suggestions and room passwords; Metrolist volume, join
 approval and playback revisions; BitChord AutoPlay and its queue rules.
 
-Control follows the host's client. BitChord- and Mochy-hosted rooms let guests
-control playback unless the host turns on `hostOnlyControl`; a Metrolist-hosted
-room only lets the current host change playback (Metrolist's own client locks
-guests too). Mochy's socket keeps its native host-only playback commands, so
-the Mochy app itself still only offers them to its host. Metrolist join
+Playback control is unified: any room member may control it from any client,
+unless the host turns on `hostOnlyControl`. Moderation (kick, transfer, room
+size, ending the room) stays host-only. The clients' own UIs still differ -
+Metrolist hides guest controls and the Mochy app only shows host playback
+buttons - but the server no longer refuses the commands. Metrolist join
 requests need host approval only when a Metrolist client hosts the room;
 joining a BitChord- or Mochy-hosted room is approved automatically.
 

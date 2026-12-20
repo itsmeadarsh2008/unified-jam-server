@@ -438,18 +438,6 @@ async fn metrolist_room_flow() {
 
     let _joined = next_envelope_of(&mut host, "user_joined").await;
 
-    // A guest cannot drive playback when a Metrolist client hosts.
-    send_envelope(
-        &mut guest,
-        "playback_action",
-        &playback_payload("play", None, Some(0)),
-        0,
-    )
-    .await;
-    let rejected = next_envelope_of(&mut guest, "error").await;
-    let fields = pb::Fields::parse(&rejected.payload).unwrap();
-    assert_eq!(fields.string(1).unwrap(), "not_host");
-
     // The host changes the track; everyone gets the canonical action.
     send_envelope(
         &mut host,
@@ -483,6 +471,19 @@ async fn metrolist_room_flow() {
     )
     .await;
     let _ = next_envelope_of(&mut guest, "sync_playback").await;
+
+    // Playback control is unified: the guest may pause the jam too.
+    send_envelope(
+        &mut guest,
+        "playback_action",
+        &playback_payload("pause", None, Some(500)),
+        0,
+    )
+    .await;
+    let sync = next_envelope_of(&mut guest, "sync_playback").await;
+    let fields = pb::Fields::parse(&sync.payload).unwrap();
+    let action = pb::PlaybackAction::decode(&fields).unwrap();
+    assert_eq!(action.action, "pause");
 
     // Ping gets a pong with the clock fields.
     let mut writer = pb::Writer::new();
@@ -757,4 +758,48 @@ async fn mochy_host_only_policy_and_foreign_sync() {
         }
     }
     assert_eq!(seen.as_deref(), Some("MochySong01"));
+}
+
+#[tokio::test]
+async fn mochy_guest_can_control_the_jam() {
+    let server = TestServer::start(Config::default()).await;
+    let (code, socket, host_key) = mochy_create(&server, json!({"size": 3}), None).await;
+    let _ = code;
+    let path = socket[server.ws_url("").len()..].to_string();
+
+    let mut host = connect(&server, &path).await;
+    send_json(
+        &mut host,
+        json!({"t": "hello", "v": 1, "hostKey": host_key, "name": "Roo"}),
+    )
+    .await;
+    let _ = next_of_type(&mut host, "welcome").await;
+
+    let mut guest = connect(&server, &path).await;
+    send_json(&mut guest, json!({"t": "hello", "v": 1, "name": "Ann"})).await;
+    let _ = next_of_type(&mut guest, "welcome").await;
+
+    // The guest picks the track...
+    send_json(
+        &mut guest,
+        json!({"t": "play", "track": {"yt": "GuestSong01", "title": "Guest Song"}}),
+    )
+    .await;
+    let load = next_of_type(&mut host, "load").await;
+    assert_eq!(load["track"]["title"], "Guest Song");
+
+    // ...everyone is ready, so the barrier opens...
+    send_json(&mut guest, json!({"t": "ready", "rev": 1})).await;
+    send_json(&mut host, json!({"t": "ready", "rev": 1})).await;
+    let _ = next_of_type(&mut guest, "start").await;
+
+    // ...and the guest can pause the jam.
+    send_json(
+        &mut guest,
+        json!({"t": "state", "rev": 1, "positionMs": 1000, "playing": false}),
+    )
+    .await;
+    let state = next_of_type(&mut host, "state").await;
+    assert_eq!(state["state"]["playing"], false);
+    assert_eq!(state["state"]["positionMs"], 1000);
 }

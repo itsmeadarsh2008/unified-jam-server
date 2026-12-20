@@ -801,31 +801,16 @@ impl PartyState {
         Ok(changed)
     }
 
-    /// The protocol-aware control policy. BitChord- and Mochy-hosted rooms
-    /// let guests control playback unless the host locked it; Metrolist rooms
-    /// are host-only (its client locks guest controls too).
+    /// Unified control policy: any room member may drive playback, from any
+    /// client protocol, unless the host turns on `hostOnlyControl`.
     pub fn may_control(&self, member_id: &str) -> bool {
         let Some(member) = self.members.get(member_id) else {
             return false;
         };
-        match self.host_origin() {
-            Origin::Bitchord | Origin::Mochy => !self.host_only_control || member.is_host,
-            Origin::Metrolist => member.is_host,
+        if member.pending {
+            return false;
         }
-    }
-
-    /// Whether a Mochy socket may send playback commands. Mochy- and
-    /// Metrolist-hosted rooms keep Mochy's native host-only rule; a
-    /// BitChord-hosted room follows BitChord's shared control policy.
-    pub fn mochy_may_play(&self, member_id: &str) -> bool {
-        match self.host_origin() {
-            Origin::Bitchord => self.may_control(member_id),
-            Origin::Mochy | Origin::Metrolist => self
-                .members
-                .get(member_id)
-                .map(|m| m.is_host)
-                .unwrap_or(false),
-        }
+        !self.host_only_control || member.is_host
     }
 
     /// Empty/max-age limits for the shared sweeper. Protocol adapters own the
