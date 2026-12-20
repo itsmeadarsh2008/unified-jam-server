@@ -321,6 +321,7 @@ pub async fn leave_party(
         return ApiError::new(404, "no_such_party", "No party with that code.").into_response();
     };
 
+    let room = state.hub.room(party.code());
     let removed = {
         let mut party_state = party.lock();
         match party_state.authenticate(&token) {
@@ -336,6 +337,13 @@ pub async fn leave_party(
                 );
                 state.hub.close(party.code(), &member_id);
                 state.hub.broadcast(party.code(), frame);
+                // BitChord was served above; keep the other protocols in step.
+                crate::sync::members_after(
+                    &mut party_state,
+                    &room,
+                    party.code(),
+                    crate::party::Origin::Bitchord,
+                );
                 Ok(())
             }
             Err(err) => Err(err),

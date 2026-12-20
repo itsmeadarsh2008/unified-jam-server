@@ -269,7 +269,11 @@ fn member_json(member: &Member) -> Value {
         "seat".into(),
         member.seat.map(|s| json!(s)).unwrap_or(Value::Null),
     );
-    map.insert("away".into(), json!(member.away_since_ms.is_some()));
+    // A dropped socket is "away" even before its grace timer records why.
+    map.insert(
+        "away".into(),
+        json!(!member.connected || member.away_since_ms.is_some()),
+    );
     if let Some(pos) = &member.pos {
         map.insert("pos".into(), pos_json(pos));
     }
@@ -2071,9 +2075,9 @@ mod tests {
 
     #[test]
     fn code_aliases_resolve_to_one_room() {
-        assert_eq!(crate::party::PartyStore::resolve("abc12300"), "ABC123");
-        assert_eq!(crate::party::PartyStore::resolve("ABC-123"), "ABC123");
-        assert_eq!(crate::party::PartyStore::resolve("ABC123"), "ABC123");
+        assert_eq!(crate::party::PartyStore::resolve("12345600"), "123456");
+        assert_eq!(crate::party::PartyStore::resolve("123-456"), "123456");
+        assert_eq!(crate::party::PartyStore::resolve("123456"), "123456");
     }
 
     #[test]

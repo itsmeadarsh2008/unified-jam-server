@@ -801,16 +801,16 @@ impl PartyState {
         Ok(changed)
     }
 
-    /// The protocol-aware control policy: BitChord-hosted rooms keep the
-    /// BitChord rule (guests control unless the host locked it), while rooms
-    /// hosted by Mochy or Metrolist clients only let the host control playback.
+    /// The protocol-aware control policy. BitChord- and Mochy-hosted rooms
+    /// let guests control playback unless the host locked it; Metrolist rooms
+    /// are host-only (its client locks guest controls too).
     pub fn may_control(&self, member_id: &str) -> bool {
         let Some(member) = self.members.get(member_id) else {
             return false;
         };
         match self.host_origin() {
-            Origin::Bitchord => !self.host_only_control || member.is_host,
-            Origin::Mochy | Origin::Metrolist => member.is_host,
+            Origin::Bitchord | Origin::Mochy => !self.host_only_control || member.is_host,
+            Origin::Metrolist => member.is_host,
         }
     }
 

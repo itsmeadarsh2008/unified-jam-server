@@ -688,35 +688,46 @@ async fn mochy_host_only_policy_and_foreign_sync() {
     let approved = next_envelope_of(&mut metro, "join_approved").await;
     assert!(!approved.payload.is_empty());
 
-    // In a Mochy-hosted room only the host may touch playback.
+    // Mochy is told about the BitChord member.
+    let mut seen_bit = false;
+    for _ in 0..10 {
+        let members = next_of_type(&mut mochy, "members").await;
+        if members["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "Bit")
+        {
+            seen_bit = true;
+            break;
+        }
+    }
+    assert!(seen_bit, "BitChord member missing from Mochy's list");
+
+    // Foreign guests may control playback in a Mochy-hosted room.
     send_json(
         &mut bit,
-        json!({"type": "control", "action": "play", "positionMs": 0}),
+        json!({
+            "type": "control",
+            "action": "setTrack",
+            "track": {"videoId": "BitTrack001", "title": "Bit Song", "artist": "Bit"},
+            "positionMs": 0,
+            "isPlaying": true,
+        }),
     )
     .await;
-    let error = next_of_type(&mut bit, "error").await;
-    assert_eq!(error["error"], "host_only");
-
-    send_envelope(
-        &mut metro,
-        "playback_action",
-        &playback_payload("play", None, Some(0)),
-        0,
-    )
-    .await;
-    let rejected = next_envelope_of(&mut metro, "error").await;
-    let fields = pb::Fields::parse(&rejected.payload).unwrap();
-    assert_eq!(fields.string(1).unwrap(), "not_host");
+    let load = next_of_type(&mut mochy, "load").await;
+    assert_eq!(load["track"]["title"], "Bit Song");
 
     // The Mochy host changes the track; both other clients follow.
     send_json(
         &mut mochy,
-        json!({"t": "play", "track": {"yt": "dQw4w9WgXcQ", "title": "Host Song"}}),
+        json!({"t": "play", "track": {"yt": "MochySong01", "title": "Host Song"}}),
     )
     .await;
     loop {
         let frame = next_of_type(&mut bit, "state").await;
-        if frame["playback"]["track"]["videoId"] == "dQw4w9WgXcQ" {
+        if frame["playback"]["track"]["videoId"] == "MochySong01" {
             break;
         }
     }
@@ -725,9 +736,12 @@ async fn mochy_host_only_policy_and_foreign_sync() {
         let sync = next_envelope_of(&mut metro, "sync_state").await;
         let fields = pb::Fields::parse(&sync.payload).unwrap();
         if let Some(current) = fields.nested(1).unwrap() {
-            seen = Some(pb::TrackInfo::decode(&current).unwrap().id);
-            break;
+            let id = pb::TrackInfo::decode(&current).unwrap().id;
+            if id == "MochySong01" {
+                seen = Some(id);
+                break;
+            }
         }
     }
-    assert_eq!(seen.as_deref(), Some("dQw4w9WgXcQ"));
+    assert_eq!(seen.as_deref(), Some("MochySong01"));
 }

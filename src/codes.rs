@@ -1,9 +1,10 @@
-//! Six-character party codes, and reading a mistyped one charitably.
+//! Six-digit party codes, and reading a mistyped one charitably.
 
 use std::io;
 
-/// Ambiguity-free alphabet: no I, L, O (they normalise to 1 and 0).
-pub const ALPHABET: &[u8; 33] = b"0123456789ABCDEFGHJKMNPQRSTUVWXYZ";
+/// Numeric alphabet: the same six-digit shape Mochy's local rooms use, easy
+/// to read aloud and type on every client.
+pub const ALPHABET: &[u8; 10] = b"0123456789";
 pub const CODE_LENGTH: usize = 6;
 
 /// Generate a party code with cryptographically secure random choice.
@@ -11,9 +12,9 @@ pub fn new_code() -> io::Result<String> {
     let mut out = String::with_capacity(CODE_LENGTH);
     let mut buf = [0u8; 16];
     // Rejection sampling keeps the distribution uniform over the alphabet.
-    // 33 * 7 = 231, the largest multiple of the alphabet size that fits in a
-    // byte, so bytes from 231..=255 are discarded.
-    const UNBIASED_LIMIT: u8 = 231;
+    // 10 * 25 = 250, the largest multiple of the alphabet size that fits in a
+    // byte, so bytes from 250..=255 are discarded.
+    const UNBIASED_LIMIT: u8 = 250;
     while out.len() < CODE_LENGTH {
         getrandom::fill(&mut buf).map_err(io::Error::other)?;
         for &b in &buf {
@@ -81,9 +82,9 @@ mod tests {
 
     #[test]
     fn validation_is_strict() {
-        assert!(is_valid("ABCDEF"));
+        assert!(is_valid("012345"));
         for bad in [
-            "", "ABCDE", "ABCDEFG", "ABCDEI", "ABCDEL", "ABCDEO", "abcDEF", "ABC EF",
+            "", "01234", "0123456", "01234A", "abcdef", "ABCDEF", "012 45",
         ] {
             assert!(!is_valid(bad), "is_valid({bad:?})");
         }
@@ -98,7 +99,7 @@ mod tests {
             seen.insert(code);
         }
         assert!(seen.len() >= 90, "only {} unique codes", seen.len());
-        for b in b"ILOilo " {
+        for b in b"ABCDEFILOilo " {
             assert!(!ALPHABET.contains(b));
         }
     }

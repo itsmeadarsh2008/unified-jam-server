@@ -131,6 +131,8 @@ async fn run(socket: WebSocket, state: Arc<AppState>, party: Arc<Party>, member_
             let welcome = wire::welcome_frame_bytes(&party_state, &code, &member_id, now);
             if welcome.is_some() {
                 room.broadcast(wire::members_frame_bytes(&party_state, now));
+                // Mochy and Metrolist listeners see the same member list.
+                crate::sync::members_after(&mut party_state, &room, &code, Origin::Bitchord);
             }
             welcome
         }
@@ -245,6 +247,8 @@ async fn cleanup(_state: &AppState, party: &Party, room: &Room, member_id: &str,
     // Publish under the same lock so a concurrent reconnect cannot have its
     // newer members frame overtaken by this one.
     room.broadcast(wire::members_frame_bytes(&party_state, clock::now_ms()));
+    // BitChord was served; show the same member state to the other protocols.
+    crate::sync::members_after(&mut party_state, room, party.code(), Origin::Bitchord);
 }
 
 async fn send_frame(sender: &mut WsSender, frame: Bytes) -> Result<(), ()> {

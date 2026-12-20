@@ -1846,8 +1846,8 @@ mod tests {
 
     #[test]
     fn alias_round_trips() {
-        assert_eq!(room_alias("ABC123"), "ABC12300");
-        assert_eq!(crate::party::PartyStore::resolve("abc-123-00"), "ABC123");
+        assert_eq!(room_alias("123456"), "12345600");
+        assert_eq!(crate::party::PartyStore::resolve("123-456-00"), "123456");
     }
 
     #[test]
