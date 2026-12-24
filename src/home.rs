@@ -25,7 +25,7 @@ pub fn wants_html(headers: &HeaderMap) -> bool {
 }
 
 pub fn render(state: &AppState, headers: &HeaderMap) -> Response {
-    let origin = request_origin(headers, &state.config);
+    let origin = display_origin(&request_origin(headers, &state.config));
     let ws_url = websocket_url(&origin);
     let body = HOME_TEMPLATE
         .replace("{{ORIGIN}}", &escape_html(&origin))
@@ -33,6 +33,45 @@ pub fn render(state: &AppState, headers: &HeaderMap) -> Response {
         .replace("{{PARTIES}}", &state.store.len().to_string())
         .replace("{{MEMBERS}}", &state.store.member_count().to_string());
     response(StatusCode::OK, body)
+}
+
+/// Browsers and Metrolist need TLS everywhere except local targets, so a
+/// public `http` origin is displayed (and copied) as `https`. Local and LAN
+/// hosts keep `http`, which is all they can serve.
+fn display_origin(origin: &str) -> String {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return origin.to_string();
+    };
+    if is_local_target(rest) {
+        return origin.to_string();
+    }
+    format!("https://{rest}")
+}
+
+fn is_local_target(rest: &str) -> bool {
+    let host = rest.split('/').next().unwrap_or("");
+    if host.eq_ignore_ascii_case("localhost") || host.starts_with("localhost:") {
+        return true;
+    }
+    if host.starts_with('[') {
+        return host.starts_with("[::1]");
+    }
+    let base = host.split(':').next().unwrap_or("");
+    if base == "127.0.0.1" {
+        return true;
+    }
+    let mut octets = base.split('.');
+    let nums: Vec<u8> = octets
+        .by_ref()
+        .take(4)
+        .map(|o| o.parse().unwrap_or(255))
+        .collect();
+    if nums.len() != 4 || octets.next().is_some() {
+        return false;
+    }
+    nums[0] == 10
+        || (nums[0] == 172 && (16..32).contains(&nums[1]))
+        || (nums[0] == 192 && nums[1] == 168)
 }
 
 fn websocket_url(origin: &str) -> String {
@@ -782,6 +821,34 @@ const HOME_TEMPLATE: &str = r##"<!DOCTYPE html>
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn display_origin_upgrades_public_http_to_https() {
+        assert_eq!(
+            display_origin("http://unified-jam.env.pm"),
+            "https://unified-jam.env.pm"
+        );
+        assert_eq!(
+            display_origin("https://unified-jam.env.pm"),
+            "https://unified-jam.env.pm"
+        );
+        assert_eq!(
+            display_origin("http://localhost:8000"),
+            "http://localhost:8000"
+        );
+        assert_eq!(
+            display_origin("http://127.0.0.1:8000"),
+            "http://127.0.0.1:8000"
+        );
+        assert_eq!(
+            display_origin("http://192.168.1.20:8000"),
+            "http://192.168.1.20:8000"
+        );
+        assert_eq!(
+            websocket_url(&display_origin("http://unified-jam.env.pm")),
+            "wss://unified-jam.env.pm/ws"
+        );
+    }
 
     #[test]
     fn websocket_url_matches_origin_scheme() {
