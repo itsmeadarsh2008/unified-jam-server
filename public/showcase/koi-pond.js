@@ -1063,6 +1063,9 @@ void main(){
   }
 
   function autoMount() {
+    // Phones and other touch-first devices get the static background: the
+    // live pond is too heavy for mobile GPUs and drains batteries.
+    if (window.matchMedia("(pointer: coarse)").matches) return;
     document.querySelectorAll("[data-koi-pond]").forEach((root) => {
       if (root.__koiMounted) return;
       root.__koiMounted = true;

@@ -65,3 +65,13 @@ pub async fn metrolist_icon() -> Response {
         axum::body::Bytes::from_static(METROLIST_ICON).into(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pond_stays_off_touch_devices() {
+        assert!(KOI_SCRIPT.contains("pointer: coarse"));
+    }
+}

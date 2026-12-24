@@ -136,6 +136,9 @@ const INVITE_STYLE: &str = r##"
             background: #0b4b3e;
             pointer-events: none;
         }
+        @media (pointer: coarse) {
+            .koi-pond { display: none; }
+        }
         body::before {
             content: "";
             position: fixed;

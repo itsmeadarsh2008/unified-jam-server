@@ -473,6 +473,7 @@ async fn root_serves_homepage_to_browsers_and_status_json_to_api_clients() {
     assert!(body.contains("/showcase/mochy-logo.svg"));
     assert!(body.contains("/showcase/metrolist-icon.png"));
     assert!(body.contains("panel-logo"));
+    assert!(body.contains("pointer: coarse"));
     assert!(!body.contains("{{"), "unfilled placeholder in homepage");
 }
 
