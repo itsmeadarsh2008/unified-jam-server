@@ -88,6 +88,30 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::get(routes::live_badge),
         )
         .route("/invite/{code}", axum::routing::get(crate::invite::handler))
+        .route(
+            "/showcase/koi-pond.js",
+            axum::routing::get(crate::showcase::koi_script),
+        )
+        .route(
+            "/showcase/koi-wide.avif",
+            axum::routing::get(crate::showcase::koi_wide),
+        )
+        .route(
+            "/showcase/koi-tall.avif",
+            axum::routing::get(crate::showcase::koi_tall),
+        )
+        .route(
+            "/showcase/bitchord-icon.webp",
+            axum::routing::get(crate::showcase::bitchord_icon),
+        )
+        .route(
+            "/showcase/mochy-logo.svg",
+            axum::routing::get(crate::showcase::mochy_logo),
+        )
+        .route(
+            "/showcase/metrolist-icon.png",
+            axum::routing::get(crate::showcase::metrolist_icon),
+        )
         .route("/ws/parties/{code}", axum::routing::get(crate::ws::handler))
         // Mochy Music (`/l2g`) and Metrolist (`/ws`) share the same rooms.
         .route("/l2g/health", axum::routing::get(crate::mochy::health))

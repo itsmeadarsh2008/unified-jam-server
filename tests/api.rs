@@ -385,12 +385,32 @@ async fn invite_links_carry_the_server_origin() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let content = response.text().await.unwrap();
+    assert!(content.contains("Unified JAM Server"));
+    assert!(!content.contains("BitChord Listen Together"));
+    assert!(content.contains("Host+Grotesk"));
+    assert!(content.contains("JetBrains+Mono"));
+    assert!(content.contains(r#"viewBox="0 0 400 400""#));
+    assert!(!content.contains("{{"), "unfilled placeholder in invite");
     assert!(content.contains(&format!("bitchord://party/{code}")));
+    assert!(content.contains(&format!("{code}00")));
     let encoded = format!("server=http%3A%2F%2F127.0.0.1%3A{}", server.addr.port());
     assert!(content.contains(&encoded), "missing {encoded} in invite");
 
+    // Metrolist's eight-character alias resolves to the same invite page.
+    let alias = reqwest::get(server.url(&format!("/invite/{code}00")))
+        .await
+        .unwrap();
+    assert_eq!(alias.status(), 200);
+    assert!(alias
+        .text()
+        .await
+        .unwrap()
+        .contains(&format!("bitchord://party/{code}")));
+
     let missing = reqwest::get(server.url("/invite/ZZZZZZ")).await.unwrap();
     assert_eq!(missing.status(), 404);
+    let missing_body = missing.text().await.unwrap();
+    assert!(missing_body.contains("Unified JAM Server"));
 
     let bad = reqwest::get(server.url("/invite/nope")).await.unwrap();
     assert_eq!(bad.status(), 400);
@@ -409,6 +429,51 @@ async fn invite_links_carry_the_server_origin() {
         .await
         .unwrap();
     assert!(content.contains("server=https%3A%2F%2Fparty.example.com"));
+}
+
+#[tokio::test]
+async fn root_serves_homepage_to_browsers_and_status_json_to_api_clients() {
+    let server = TestServer::start(Config::default()).await;
+    let _created = create_party(&server).await;
+
+    let status: Value = reqwest::get(server.url("/"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["service"], "unified-jam-server");
+    assert_eq!(status["parties"], 1);
+
+    let response = reqwest::Client::new()
+        .get(server.url("/"))
+        .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("Unified JAM Server"));
+    assert!(body.contains("Host+Grotesk"));
+    assert!(body.contains("JetBrains+Mono"));
+    assert!(body.contains(r#"viewBox="0 0 400 400""#));
+    let origin = format!("http://127.0.0.1:{}", server.addr.port());
+    assert!(body.contains(&origin));
+    assert!(body.contains(&format!("ws://127.0.0.1:{}/ws", server.addr.port())));
+    assert!(
+        body.contains("data-copy"),
+        "homepage lacks server copy button"
+    );
+    assert!(body.contains("Copy server address"));
+    assert!(body.contains("/showcase/bitchord-icon.webp"));
+    assert!(body.contains("/showcase/mochy-logo.svg"));
+    assert!(body.contains("/showcase/metrolist-icon.png"));
+    assert!(body.contains("panel-logo"));
+    assert!(!body.contains("{{"), "unfilled placeholder in homepage");
 }
 
 #[tokio::test]
