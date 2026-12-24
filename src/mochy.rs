@@ -854,7 +854,9 @@ fn hello(
         .map(|h| h.trim().to_lowercase())
         .filter(|h| valid_handle(h));
     let avatar = msg_str(msg, "avatar")
-        .filter(|a| a.starts_with("https://") && a.len() <= 500)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .filter(|a| a.len() <= 1000 && (a.starts_with("http://") || a.starts_with("https://")))
         .map(str::to_string);
     let provided_key = msg_str(msg, "hostKey").unwrap_or("");
     let is_host = !state.host_key.is_empty() && provided_key == state.host_key;
@@ -1468,7 +1470,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     json_response(
         StatusCode::OK,
         json!({
-            "name": "Unified JAM",
+            "name": "Unified JAM Server",
             "protocol": PROTOCOL_VERSION,
             "mode": "rooms",
             "needsPassword": false,

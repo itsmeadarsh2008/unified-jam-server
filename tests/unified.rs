@@ -803,3 +803,41 @@ async fn mochy_guest_can_control_the_jam() {
     assert_eq!(state["state"]["playing"], false);
     assert_eq!(state["state"]["positionMs"], 1000);
 }
+
+#[tokio::test]
+async fn mochy_avatar_reaches_bitchord() {
+    let server = TestServer::start(Config::default()).await;
+    let party = create_bitchord_party(&server).await;
+    let code = party["code"].as_str().unwrap().to_string();
+    let token = party["token"].as_str().unwrap().to_string();
+
+    let mut bit = connect_bitchord(&server, &code, &token).await;
+    let _ = next_of_type(&mut bit, "welcome").await;
+
+    // BitChord accepts http(s) avatars up to 1000 chars; Mochy must not drop
+    // the ones BitChord would show.
+    let avatar = "http://cdn.example.com/moe.png";
+    let mut mochy = connect(&server, &format!("/l2g/rooms/{code}/ws")).await;
+    send_json(
+        &mut mochy,
+        json!({"t": "hello", "v": 1, "name": "Moe", "avatar": avatar}),
+    )
+    .await;
+    let _ = next_of_type(&mut mochy, "welcome").await;
+
+    let members = next_members_until(&mut bit, |frame| {
+        frame["members"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|m| m["displayName"] == "Moe" && m["avatarUrl"] == avatar)
+        })
+    })
+    .await;
+    let moe = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["displayName"] == "Moe")
+        .unwrap();
+    assert_eq!(moe["avatarUrl"], avatar);
+}
