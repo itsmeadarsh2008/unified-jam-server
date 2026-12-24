@@ -1161,8 +1161,9 @@ impl Party {
         &self.code
     }
 
-    /// The code Metrolist clients see: the canonical six characters plus the
-    /// fixed `00` suffix, which [`PartyStore::get`] resolves back.
+    /// The code Metrolist clients see: the canonical six digits plus the
+    /// fixed `00` suffix, which [`PartyStore::get`] resolves back. The stock
+    /// Metrolist app only enables its join button for an eight-character code.
     #[inline]
     pub fn metrolist_code(&self) -> String {
         format!("{}00", self.code)
@@ -1228,7 +1229,18 @@ impl PartyStore {
             ));
         }
 
-        for _ in 0..12 {
+        if parties.len() >= codes::SPACE {
+            return Err(PartyError::new(
+                503,
+                "code_exhausted",
+                "Could not allocate a party code.",
+            ));
+        }
+
+        // Draw until the code names an unused room, so every live party gets
+        // a distinct uniformly random code instead of failing after a fixed
+        // number of collisions.
+        loop {
             let code = codes::new_code().map_err(|_| {
                 PartyError::new(500, "server_error", "Could not allocate a party code.")
             })?;
@@ -1241,18 +1253,15 @@ impl PartyStore {
                 std::collections::hash_map::Entry::Occupied(_) => continue,
             }
         }
-        Err(PartyError::new(
-            503,
-            "code_exhausted",
-            "Could not allocate a party code.",
-        ))
     }
 
-    /// Resolve a user-entered code to the canonical six-character one.
+    /// Resolve a user-entered code to the canonical six-digit one.
     ///
-    /// Metrolist displays and accepts an eight-character code: the canonical
-    /// six characters plus a fixed `00` suffix. Both spellings name the same
-    /// room, so the suffix is stripped when the base is a valid code.
+    /// The stock Metrolist app requires an eight-character code and only
+    /// sends it when the field is eight characters long, so the server
+    /// presents the canonical six digits plus a fixed `00` suffix. Both
+    /// spellings name the same room, so the suffix is stripped when the base
+    /// is a valid code.
     pub fn resolve(code: &str) -> String {
         let normalised = codes::normalise(code);
         if normalised.len() == 8 && normalised.ends_with("00") {

@@ -1,8 +1,12 @@
-# Unified Jam Server
+# Unified JAM Server
 
-The party server behind **Listen together** for BitChord, Mochy Music and
-Metrolist: create a six-character code, share it, and devices on any of the
-three clients listen to the same thing at the same time.
+**Unified JAM Server** is the party server behind **Listen together** for
+BitChord, Mochy Music and Metrolist: create a six-digit code, share it, and
+devices on any of the three clients listen to the same thing at the same time.
+
+Opening the server root in a browser shows a Unified JAM Server homepage with
+the client connection settings and live room/listener counts. Non-browser
+clients receive JSON status at `/`.
 
 Rust + a WebSocket per device, no database, deployed as a single process.
 Extracted from [BitChord](https://github.com/kushagrasinghx/BitChord)'s
@@ -26,10 +30,18 @@ The server speaks three client protocols over the same in-memory room:
 | Mochy Music | JSON + REST | `/l2g/health`, `/l2g/rooms`, `/l2g/rooms/{code}/ws` |
 | Metrolist | protobuf | `/ws` |
 
-A room has one canonical six-digit code. Metrolist clients display and
-accept the same code with a fixed `00` suffix (eight digits); the server
-resolves both spellings to the same room, so a code from BitChord or Mochy can
-be pasted into Metrolist and the other way round.
+A room has one canonical six-digit code. BitChord and Mochy show that code
+directly. Metrolist's app requires an eight-character room code, so the server
+presents the same room to it as the six digits plus a fixed `00` suffix. Both
+spellings resolve to the same room:
+
+- BitChord/Mochy room `123456`: enter `12345600` in Metrolist's room-code field.
+- Metrolist room `12345600`: paste it into BitChord or Mochy (their
+  six-character fields keep `123456`), or share the first six digits `123456`.
+
+The suffix is needed because the stock Metrolist client validates its join
+field as exactly eight characters before sending anything to the server; its
+`wss://` requirement is likewise client-side.
 
 Point every client at the same origin:
 
@@ -37,7 +49,8 @@ Point every client at the same origin:
   `https://jam.example.com` (or the `LISTEN_TOGETHER_SERVER` build default).
 - **Mochy Music** - add `https://jam.example.com` as a server; the client
   appends `/l2g` itself.
-- **Metrolist** - the Listen Together server URL `wss://jam.example.com/ws`.
+- **Metrolist** - the Listen Together server URL must be `wss://`, including
+  the `/ws` path: `wss://jam.example.com/ws`.
 
 Membership, playback, the queue and the host are shared: a Mochy listener
 appears in BitChord's member list, a BitChord track change reaches Metrolist,
@@ -61,7 +74,7 @@ Mochy creates a room over HTTP and then joins it over the socket:
 curl -X POST https://jam.example.com/l2g/rooms \
   -H 'Content-Type: application/json' \
   -d '{"size": 4, "roomBased": true}'
-# {"code":"ABC123","socket":"wss://jam.example.com/l2g/rooms/ABC123/ws","hostKey":"…"}
+# {"code":"123456","socket":"wss://jam.example.com/l2g/rooms/123456/ws","hostKey":"…"}
 ```
 
 Add `-H 'X-Room-Password: sesame'` (or `"password": "sesame"` in the body) to
@@ -255,6 +268,7 @@ field. Mochy and Metrolist keep their own wire formats, described below.
 
 | | |
 |---|---|
+| `GET /` | A browser request (`Accept: text/html`) gets the Unified JAM Server homepage; API clients get JSON status. |
 | `GET /healthz` | Render's health check. |
 | `GET /api/time` | `{"serverMs":…}` — a clock sample before the socket exists. |
 | `POST /api/parties` | Create a party and join it as host. Body: `userId`, `deviceId`, `displayName`, `avatarUrl?`. → `201` with `code`, `token`, `you`, `party`. Creation is capped per IP and by the service-wide party limit. |
@@ -262,6 +276,7 @@ field. Mochy and Metrolist keep their own wire formats, described below.
 | `GET /api/parties/{code}` | Full snapshot. Needs `Authorization: Bearer <token>`. |
 | `POST /api/parties/{code}/leave` | Give up the slot. Needs the bearer token. |
 | `GET /api/parties/{code}/preview` | Public, token-free summary for the invite page: host name, member count, capacity, members without tokens. |
+| `GET /invite/{code}` | Unified JAM Server invite page (six-digit code, or the eight-digit Metrolist alias ending in `00`). Includes the BitChord deep link and room codes for every client. |
 
 ### WebSocket — `/ws/parties/{code}`
 
@@ -528,7 +543,9 @@ src/mochy.rs      Mochy `/l2g` HTTP API and JSON WebSocket adapter
 src/metrolist.rs  Metrolist protobuf WebSocket adapter
 src/pb.rs         Metrolist protobuf codec (envelopes, payloads, gzip, state hash)
 src/sync.rs       Cross-protocol publication after a mutation
-src/invite.rs     Invite landing page and deep links
+src/home.rs       Unified JAM Server browser homepage (onboarding and client setup)
+src/invite.rs     Unified JAM Server invite page and deep links
+src/html.rs       Shared HTML response, origin and escaping helpers
 src/config.rs     Environment knobs
 tests/api.rs      End-to-end BitChord REST/WebSocket tests over real TCP
 tests/unified.rs  End-to-end Mochy/Metrolist/cross-protocol tests over real TCP

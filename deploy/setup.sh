@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot installer for the Listen Together server on an Oracle Cloud
+# One-shot installer for Unified JAM Server on an Oracle Cloud
 # (or any Ubuntu 22.04/24.04) VM. Safe to re-run: it rebuilds and restarts.
 #
 #   sudo DOMAIN=jam.bitchord.kushagrasingh.in bash deploy/setup.sh

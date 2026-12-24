@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!(
         address = %listener.local_addr()?,
-        "BitChord Listen Together (Rust) starting"
+        "Unified JAM Server (Rust) starting"
     );
 
     // `tap_io` runs before the first byte is read, so TCP_NODELAY applies to

@@ -1,4 +1,4 @@
-# Low-latency BitChord Listen Together server (Rust).
+# Low-latency Unified JAM Server (Rust).
 #
 # Build:
 #   docker build -t unified-jam-server .
@@ -16,6 +16,7 @@ RUN mkdir -p src \
     && cargo build --release --locked
 
 COPY src ./src
+COPY public ./public
 # Force the real crate (not the dependency cache shims) to rebuild.
 RUN touch src/main.rs src/lib.rs \
     && cargo build --release --locked

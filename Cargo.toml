@@ -4,7 +4,7 @@ version = "2.0.0"
 edition = "2021"
 rust-version = "1.80"
 license = "GPL-3.0"
-description = "Low-latency Rust backend for BitChord, Mochy and Metrolist Listen Together rooms"
+description = "Low-latency Rust backend for Unified JAM Server: BitChord, Mochy and Metrolist rooms"
 
 [dependencies]
 arc-swap = "1"

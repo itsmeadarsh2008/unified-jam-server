@@ -1,6 +1,7 @@
-//! Low-latency Rust implementation of the BitChord Listen Together server.
+//! Low-latency Rust implementation of the Unified JAM Server.
 //!
-//! The wire protocol and HTTP API are the ones the Android client speaks. The
+//! It serves the shared room model to BitChord, Mochy Music and Metrolist
+//! clients. The wire protocol and HTTP API are the ones the clients speak. The
 //! hot path is deliberately built around three rules:
 //!
 //! 1. A party's state lock never spans a network write.
@@ -13,6 +14,8 @@ pub mod app;
 pub mod clock;
 pub mod codes;
 pub mod config;
+pub mod home;
+pub mod html;
 pub mod hub;
 pub mod invite;
 pub mod metrolist;
@@ -23,6 +26,7 @@ pub mod presence;
 pub mod protocol;
 pub mod rate_limit;
 pub mod routes;
+pub mod showcase;
 pub mod sync;
 pub mod wire;
 pub mod ws;

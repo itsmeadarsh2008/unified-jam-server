@@ -6,8 +6,14 @@ use std::io;
 /// to read aloud and type on every client.
 pub const ALPHABET: &[u8; 10] = b"0123456789";
 pub const CODE_LENGTH: usize = 6;
+/// Every six-digit string from `000000` through `999999`.
+pub const SPACE: usize = 1_000_000;
 
 /// Generate a party code with cryptographically secure random choice.
+///
+/// Every six-digit string (including leading zeros) is equally likely: each
+/// digit is drawn uniformly from 0-9 with rejection sampling, with no modulo
+/// bias.
 pub fn new_code() -> io::Result<String> {
     let mut out = String::with_capacity(CODE_LENGTH);
     let mut buf = [0u8; 16];
@@ -87,6 +93,31 @@ mod tests {
             "", "01234", "0123456", "01234A", "abcdef", "ABCDEF", "012 45",
         ] {
             assert!(!is_valid(bad), "is_valid({bad:?})");
+        }
+    }
+
+    #[test]
+    fn generated_codes_cover_every_digit_position_evenly() {
+        assert_eq!(SPACE, 10usize.pow(CODE_LENGTH as u32));
+        let mut counts = [[0u16; 10]; CODE_LENGTH];
+        for _ in 0..5_000 {
+            let code = new_code().unwrap();
+            assert_eq!(code.len(), CODE_LENGTH);
+            for (pos, byte) in code.bytes().enumerate() {
+                assert!(byte.is_ascii_digit(), "non-digit in {code:?}");
+                counts[pos][usize::from(byte - b'0')] += 1;
+            }
+        }
+        // Each position sees 5,000 draws; expected 500 per digit, sd ~21.
+        // A wide 6-sigma band catches non-uniform or missing digits without
+        // ever flaking on real OS randomness.
+        for (pos, row) in counts.iter().enumerate() {
+            for (digit, &count) in row.iter().enumerate() {
+                assert!(
+                    (370..=630).contains(&count),
+                    "position {pos} digit {digit} appeared {count} times"
+                );
+            }
         }
     }
 

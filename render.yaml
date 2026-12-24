@@ -1,4 +1,4 @@
-# Render blueprint for the BitChord Listen Together server.
+# Render blueprint for Unified JAM Server.
 #
 # Parties live in process memory, so this must stay at one instance. Render
 # supplies PORT and terminates TLS; JAM_TRUST_PROXY makes the rate limiters read

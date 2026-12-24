@@ -96,11 +96,14 @@ pub fn parse_bearer(headers: &HeaderMap) -> String {
     }
 }
 
-pub async fn root(State(state): State<Arc<AppState>>) -> Response {
+pub async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if crate::home::wants_html(&headers) {
+        return crate::home::render(&state, &headers);
+    }
     json_bytes(
         StatusCode::OK,
         serde_json::to_vec(&json!({
-            "service": "bitchord-listen-together",
+            "service": "unified-jam-server",
             "members": state.store.member_count(),
             "parties": state.store.len(),
             "serverMs": clock::now_ms(),
